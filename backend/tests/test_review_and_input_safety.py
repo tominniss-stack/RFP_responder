@@ -1,0 +1,302 @@
+"""Approvals cover what the reviewer read, bad input can't break shared pages, and a
+misconfigured deployment fails closed.
+"""
+
+import os
+import re
+import sqlite3
+import subprocess
+import sys
+import tempfile
+import tomllib
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+
+from fastapi.testclient import TestClient
+
+import app.database as app_db
+from app.main import app
+from app.services.review import bid_content_version
+
+ROOT = Path(__file__).resolve().parents[2]
+PASSWORD = "StrongPassword123!"
+
+
+class _AppTest(unittest.TestCase):
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self._orig_db = app_db.DATABASE_PATH
+        self.db_path = str(Path(self._tmp.name) / "test.db")
+        app_db.DATABASE_PATH = self.db_path
+        app_db.init_db(self.db_path)
+        self.client = TestClient(app, raise_server_exceptions=False)
+
+    def tearDown(self):
+        app_db.DATABASE_PATH = self._orig_db
+        self._tmp.cleanup()
+
+    def use_logins(self, *roles):
+        """Switch on local logins and create <role>@ex.com for each role."""
+        env = patch.dict(os.environ, {"AUTH_MODE": "local"})
+        env.start()
+        self.addCleanup(env.stop)
+        os.environ.pop("ALLOW_SELF_APPROVAL", None)
+        self.client.post("/api/auth/bootstrap", json={"email": "admin@ex.com", "password": PASSWORD})
+        for role in roles:
+            res = self.client.post("/api/auth/users", json={"email": f"{role}@ex.com", "role": role, "password": PASSWORD})
+            self.assertEqual(res.status_code, 201)
+
+    def login(self, role):
+        self.client.cookies.clear()
+        res = self.client.post("/api/auth/login", json={"email": f"{role}@ex.com", "password": PASSWORD})
+        self.assertEqual(res.status_code, 200)
+
+    def bid(self, rid):
+        return self.client.get(f"/api/rfps/{rid}").json()
+
+    def approve(self, rid, version):
+        body = {"approval_status": "approved"}
+        if version is not None:
+            body["content_version"] = version
+        return self.client.post(f"/api/rfps/{rid}/approval", json=body).status_code
+
+
+class TestApprovalCoversWhatWasRead(_AppTest):
+    def _bid_ready_for_review(self):
+        self.login("editor")
+        rid = self.client.post("/api/rfps", json={"client_name": "Harbour Trust", "value": 10000}).json()["id"]
+        sid = self.client.post(f"/api/rfps/{rid}/sections", json={"heading": "Price"}).json()["id"]
+        self.client.put(f"/api/rfps/{rid}/sections/{sid}", json={"final_content": "Total 10,000"})
+        line = self.client.post(f"/api/rfps/{rid}/pricing/lines", json={"description": "Build", "unit": "fixed", "master_amount": 10000}).json()["lines"][0]["id"]
+        return rid, sid, line
+
+    def test_approval_is_refused_when_the_bid_changed_after_it_was_opened(self):
+        self.use_logins("editor", "viewer")
+        rid, sid, line = self._bid_ready_for_review()
+        edits = {
+            "section text": lambda: self.client.put(f"/api/rfps/{rid}/sections/{sid}", json={"final_content": "Total 1,000"}),
+            "price line": lambda: self.client.put(f"/api/rfps/{rid}/pricing/lines/{line}", json={"override_amount": 1}),
+            "discount": lambda: self.client.put(f"/api/rfps/{rid}/pricing/settings", json={"discount_type": "percent", "discount_value": 90}),
+            "client name": lambda: self.client.put(f"/api/rfps/{rid}", json={"client_name": "Someone Else"}),
+            "new section": lambda: self.client.post(f"/api/rfps/{rid}/sections", json={"heading": "Extra"}),
+        }
+        for label, edit in edits.items():
+            with self.subTest(edit=label):
+                self.login("viewer")
+                seen = self.bid(rid)["content_version"]
+                self.login("editor")
+                self.assertLess(edit().status_code, 300)
+                self.login("viewer")
+                self.assertEqual(self.approve(rid, seen), 409)
+                self.assertNotEqual(self.bid(rid)["approval_status"], "approved")
+
+        self.assertEqual(self.approve(rid, None), 422)
+        self.assertEqual(self.approve(rid, self.bid(rid)["content_version"]), 200)
+        self.assertEqual(self.bid(rid)["approval_status"], "approved")
+
+    def test_an_edit_while_the_bid_is_loading_makes_its_version_out_of_date(self):
+        rid = self.client.post("/api/rfps", json={"client_name": "Before"}).json()["id"]
+
+        def edit_straight_after(conn, rfp_id):
+            version = bid_content_version(conn, rfp_id)
+            with app_db.get_db_context() as other:
+                other.execute("UPDATE rfps SET client_name = 'After' WHERE id = ?;", (rfp_id,))
+            return version
+
+        with patch("app.api.rfps.bid_content_version", side_effect=edit_straight_after):
+            loaded = self.bid(rid)
+        self.assertEqual(loaded["client_name"], "After")
+        self.assertEqual(self.approve(rid, loaded["content_version"]), 409)
+
+    def test_nobody_can_edit_between_the_version_check_and_the_approval(self):
+        rid = self.client.post("/api/rfps", json={"client_name": "Locked"}).json()["id"]
+        seen = self.bid(rid)["content_version"]
+        outcome = []
+
+        def try_to_edit(conn, rfp_id):
+            version = bid_content_version(conn, rfp_id)
+            other = sqlite3.connect(self.db_path, timeout=0)
+            try:
+                other.execute("UPDATE rfps SET client_name = 'Swapped' WHERE id = ?;", (rfp_id,))
+                other.commit()
+                outcome.append("edited")
+            except sqlite3.OperationalError as exc:
+                outcome.append(str(exc))
+            finally:
+                other.close()
+            return version
+
+        with patch("app.api.rfp_extras.bid_content_version", side_effect=try_to_edit):
+            self.assertEqual(self.approve(rid, seen), 200)
+        self.assertEqual(outcome, ["database is locked"])
+        self.assertEqual(self.bid(rid)["client_name"], "Locked")
+
+    def test_the_person_who_created_a_bid_cannot_approve_it(self):
+        self.use_logins("brand_lead", "viewer")
+        self.login("brand_lead")
+        created = self.client.post("/api/rfps", json={"client_name": "Mine", "raw_details": "## 1. Scope\nDo things"}).json()["id"]
+        uploaded = self.client.post("/api/rfps/upload", json={"client_name": "Mine too"}).json()["rfp_id"]
+        for rid in (created, uploaded):
+            with self.subTest(rid=rid):
+                self.login("brand_lead")
+                version = self.bid(rid)["content_version"]
+                self.assertEqual(self.approve(rid, version), 403)
+                with patch.dict(os.environ, {"ALLOW_SELF_APPROVAL": "1"}):
+                    self.assertEqual(self.approve(rid, version), 200)
+                self.login("viewer")
+                self.assertEqual(self.approve(rid, version), 200)
+
+    def test_a_rejected_request_leaves_an_approved_bid_untouched(self):
+        self.use_logins("editor", "viewer")
+        rid, _, _ = self._bid_ready_for_review()
+        self.login("viewer")
+        self.assertEqual(self.approve(rid, self.bid(rid)["content_version"]), 200)
+        self.login("editor")
+        for services in (["not a real service"], [999999]):
+            with self.subTest(services=services):
+                res = self.client.put(f"/api/rfps/{rid}", json={"client_name": "Other Client", "value": 1, "services": services})
+                self.assertGreaterEqual(res.status_code, 400)
+                bid = self.bid(rid)
+                self.assertEqual((bid["client_name"], bid["value"], bid["approval_status"]), ("Harbour Trust", 10000, "approved"))
+
+    def test_a_price_edit_is_never_saved_without_the_editors_name(self):
+        self.use_logins("editor", "viewer")
+        rid, _, line = self._bid_ready_for_review()
+        attempts = {
+            "edit": lambda: self.client.put(f"/api/rfps/{rid}/pricing/lines/{line}", json={"override_amount": 1}),
+            "add": lambda: self.client.post(f"/api/rfps/{rid}/pricing/lines", json={"description": "Free", "unit": "fixed"}),
+            "delete": lambda: self.client.delete(f"/api/rfps/{rid}/pricing/lines/{line}"),
+            "settings": lambda: self.client.put(f"/api/rfps/{rid}/pricing/settings", json={"discount_type": "percent", "discount_value": 90}),
+            "apply": lambda: self.client.post(f"/api/rfps/{rid}/pricing/apply-to-section"),
+        }
+        before = self.bid(rid)["content_version"]
+        for label, attempt in attempts.items():
+            with self.subTest(change=label), patch("app.api.rfp_extras.record_rfp_contributor", side_effect=RuntimeError("stopped")):
+                self.assertEqual(attempt().status_code, 500)
+                self.assertEqual(self.bid(rid)["content_version"], before)
+
+
+class TestBadInputCannotBreakSharedPages(_AppTest):
+    def test_bid_details_are_checked_before_they_are_saved(self):
+        rid = self.client.post("/api/rfps", json={"client_name": "Good", "value": 5}).json()["id"]
+        bad = (
+            '{"value": "abc"}', '{"value": ""}', '{"value": NaN}', '{"value": 1e999}', '{"value": 1e300}', '{"value": [1]}',
+            '{"deadline": 5}', '{"deadline": "2026"}', '{"date_submitted": "1e3"}', '{"deadline": {"a": 1}}',
+            '{"client_name": null}', '{"client_name": " "}', '{"status": null}', '{"budget_notes": ["x"]}',
+        )
+        for body in bad:
+            with self.subTest(body=body):
+                res = self.client.put(f"/api/rfps/{rid}", content=body, headers={"content-type": "application/json"})
+                self.assertEqual(res.status_code, 422)
+                self.assertEqual(self.client.get("/api/rfps").status_code, 200)
+        for path in ("/api/rfps", "/api/rfps/upload"):
+            with self.subTest(path=path):
+                self.assertEqual(self.client.post(path, json={"client_name": "New", "deadline": 2026}).status_code, 422)
+        self.assertEqual([r["client_name"] for r in self.client.get("/api/rfps").json()], ["Good"])
+
+        ok = self.client.put(f"/api/rfps/{rid}", json={"value": "12.5", "deadline": "2026-03-31", "hubspot_deal_id": 123, "budget_notes": None})
+        self.assertEqual(ok.status_code, 200)
+        bid = self.bid(rid)
+        self.assertEqual((bid["value"], bid["deadline"], bid["hubspot_deal_id"]), (12.5, "2026-03-31", "123"))
+
+    def test_sections_are_checked_before_they_are_saved(self):
+        rid = self.client.post("/api/rfps", json={"client_name": "Good"}).json()["id"]
+        sid = self.client.post(f"/api/rfps/{rid}/sections", json={"heading": "One"}).json()["id"]
+        for body in ({"sort_order": "first"}, {"sort_order": None}, {"word_limit": "lots"}, {"heading": None}, {"confidence": "maybe"}, {"final_content": {"a": 1}}):
+            with self.subTest(body=body):
+                self.assertEqual(self.client.put(f"/api/rfps/{rid}/sections/{sid}", json=body).status_code, 422)
+                self.assertEqual(self.client.get(f"/api/rfps/{rid}").status_code, 200)
+        for body in ({"sort_order": "first"}, {"classification": "nonsense"}):
+            with self.subTest(new=body):
+                self.assertEqual(self.client.post(f"/api/rfps/{rid}/sections", json=body).status_code, 422)
+        cleared = self.client.put(f"/api/rfps/{rid}/sections/{sid}", json={"word_limit": None, "draft_content": None, "classification": "Strategic Decision"})
+        self.assertEqual((cleared.status_code, cleared.json()["classification"]), (200, "strategic_decision"))
+
+    def test_absurd_prices_are_refused(self):
+        rid = self.client.post("/api/rfps", json={"client_name": "Good"}).json()["id"]
+        for field in ("master_amount", "override_amount", "cost_rate", "quantity"):
+            for amount in ("1e300", "1e999"):
+                with self.subTest(field=field, amount=amount):
+                    body = '{"description": "x", "unit": "fixed", "%s": %s}' % (field, amount)
+                    res = self.client.post(f"/api/rfps/{rid}/pricing/lines", content=body, headers={"content-type": "application/json"})
+                    self.assertEqual(res.status_code, 422)
+                    self.assertEqual(self.client.get(f"/api/rfps/{rid}/pricing").status_code, 200)
+        for path in ("/api/pricing",):
+            res = self.client.post(path, content='{"description": "x", "unit": "fixed", "amount": 1e999}', headers={"content-type": "application/json"})
+            self.assertEqual(res.status_code, 422)
+
+        largest = {"description": "Largest", "unit": "fixed", "master_amount": 1e12, "quantity": 1e6, "line_discount_pct": 33.333}
+        self.assertEqual(self.client.post(f"/api/rfps/{rid}/pricing/lines", json=largest).status_code, 201)
+
+    def test_rejected_input_is_not_repeated_in_the_error(self):
+        res = self.client.post("/api/auth/login", json={"password": "hunter2-hunter2"})  # no email
+        self.assertEqual(res.status_code, 422)
+        self.assertNotIn("hunter2", res.text)
+
+    def test_bad_values_saved_by_an_older_version_no_longer_break_the_list(self):
+        rid = self.client.post("/api/rfps", json={"client_name": "Old row"}).json()["id"]
+        sid = self.client.post(f"/api/rfps/{rid}/sections", json={"heading": "One"}).json()["id"]
+        with app_db.get_db_context() as conn:
+            conn.execute("UPDATE rfps SET value = 'abc', deadline = 5, status = NULL WHERE id = ?;", (rid,))
+            conn.execute("UPDATE rfp_sections SET sort_order = 'first', word_limit = 'lots' WHERE id = ?;", (sid,))
+        listed = self.client.get("/api/rfps")
+        self.assertEqual(listed.status_code, 200)
+        self.assertEqual((listed.json()[0]["value"], listed.json()[0]["deadline"], listed.json()[0]["status"]), (None, "5", "draft"))
+        self.assertEqual(self.client.get(f"/api/rfps/{rid}").status_code, 200)
+
+
+class TestDeploymentsFailClosed(_AppTest):
+    def test_a_misspelt_auth_mode_never_switches_the_login_off(self):
+        for mode in ("auth-0", "saml", "local1"):
+            with self.subTest(mode=mode), patch.dict(os.environ, {"AUTH_MODE": mode}):
+                self.assertEqual(self.client.get("/api/rfps").status_code, 500)
+                with self.assertRaisesRegex(RuntimeError, "not recognised"):
+                    with TestClient(app):
+                        pass
+                check = subprocess.run(
+                    [sys.executable, str(ROOT / "scripts" / "preflight.py")],
+                    env={**os.environ, "AUTH_MODE": mode, "DATA_DIR": self._tmp.name}, capture_output=True, text=True,
+                )
+                self.assertNotEqual(check.returncode, 0)
+                self.assertRegex(check.stdout, r"FAIL.*AUTH_MODE")
+        for unset in ("", " "):
+            with self.subTest(unset=unset), patch.dict(os.environ, {"AUTH_MODE": unset}):
+                self.assertEqual(self.client.get("/api/rfps").status_code, 200)
+
+    def test_one_visitor_cannot_lock_out_another_behind_a_hosting_proxy(self):
+        self.use_logins()
+        fly = tomllib.loads((ROOT / "fly.toml").read_text())["env"]
+        render = (ROOT / "render.yaml").read_text()
+        hosts = {
+            "Fly.io": (fly["CLIENT_IP_HEADER"], "Fly-Client-IP"),
+            "Render": (re.search(r"key: CLIENT_IP_HEADER\s+value: (\S+)", render).group(1), "CF-Connecting-IP"),
+            "Railway": ("X-Real-IP", "X-Real-IP"),
+        }
+
+        def attempt(header, ip, email, password, extra=None):
+            self.client.cookies.clear()
+            # Every visitor shares the last X-Forwarded-For address, as on Fly.io.
+            headers = [("X-Forwarded-For", f"{ip}, 66.241.124.1")] + ([(header, extra)] if extra else []) + [(header, ip)]
+            return self.client.post("/api/auth/login", json={"email": email, "password": password}, headers=headers).status_code
+
+        for number, (host, (setting, header)) in enumerate(hosts.items(), start=1):
+            with self.subTest(host=host), patch.dict(os.environ, {"TRUST_PROXY": "1", "CLIENT_IP_HEADER": setting}):
+                attacker, visitor = f"203.0.113.{number}", f"198.51.100.{number}"
+                # Sending the header yourself doesn't help: the host's own value comes last.
+                codes = [attempt(header, attacker, f"nobody{number}-{i}@ex.com", "wrong", extra=f"10.0.0.{i}") for i in range(21)]
+                self.assertEqual((codes[0], codes[-1]), (401, 429))
+                self.assertEqual(attempt(header, visitor, "admin@ex.com", PASSWORD), 200)
+
+    def test_heroku_style_hosts_start_in_production_mode(self):
+        self.assertIn("APP_ENV=${APP_ENV:-production} ", (ROOT / "Procfile").read_text())
+
+    def test_docker_images_leave_local_secrets_out(self):
+        backend = (ROOT / "backend" / ".dockerignore").read_text().split()
+        for name in (".env", ".env.*", "credentials.json", "token.json", "service-account*.json", "*.pem", "*.key", ".venv/"):
+            self.assertIn(name, backend)
+        self.assertIn(".env", (ROOT / "frontend" / ".dockerignore").read_text().split())
+
+
+if __name__ == "__main__":
+    unittest.main()

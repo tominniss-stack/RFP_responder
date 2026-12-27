@@ -39,7 +39,7 @@ Full detail in [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md). Test strategy in 
 
 ## Quick start
 
-**Prerequisites:** Python 3.11+, Node 18+.
+**Prerequisites:** Python 3.11+, Node 22.12+ (24 recommended).
 
 ```bash
 git clone https://github.com/tominniss-stack/RFP_responder.git

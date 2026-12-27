@@ -69,8 +69,11 @@ class Principal:
 
 
 def get_auth_mode() -> str:
-    mode = os.environ.get("AUTH_MODE", "disabled").strip().lower()
-    return mode if mode in SUPPORTED_AUTH_MODES else "disabled"
+    """Return the configured login mode. A misspelt value is an error, never a reason to drop the login."""
+    mode = os.environ.get("AUTH_MODE", "").strip().lower() or "disabled"
+    if mode not in SUPPORTED_AUTH_MODES:
+        raise RuntimeError(f"AUTH_MODE='{mode}' is not recognised. Use one of: {', '.join(SUPPORTED_AUTH_MODES)}.")
+    return mode
 
 
 def get_provider_label(mode: Optional[str] = None) -> str:

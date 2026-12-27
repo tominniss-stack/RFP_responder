@@ -23,6 +23,9 @@ services:
         value: local
       - key: TRUST_PROXY
         value: "1"
+      # Render sits behind Cloudflare, which puts the visitor's address in this header.
+      - key: CLIENT_IP_HEADER
+        value: CF-Connecting-IP
       - key: COOKIE_SECURE
         value: "true"
       - key: REQUIRE_APPROVAL_TO_EXPORT

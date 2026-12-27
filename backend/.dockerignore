@@ -7,3 +7,11 @@ data/chromadb/
 logs/
 tests/
 .pytest_cache/
+.venv/
+.env
+.env.*
+credentials.json
+token.json
+service-account*.json
+*.pem
+*.key

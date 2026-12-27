@@ -68,10 +68,12 @@ def run_checks() -> List[Tuple[str, str, str]]:
 
     if is_prod and auth_mode == "disabled" and os.environ.get("ALLOW_UNAUTHENTICATED_PROD", "") != "1":
         add("FAIL", "AUTH_MODE", "disabled is refused in production (set local, clerk, auth0, or okta)")
-    elif auth_mode in ("local", "clerk", "auth0", "okta"):
+    elif auth_mode not in ("disabled", "local", "clerk", "auth0", "okta"):
+        add("FAIL", "AUTH_MODE", f"'{auth_mode}' is not recognised; use local, clerk, auth0 or okta. The app refuses to start.")
+    elif auth_mode != "disabled":
         add("PASS", "AUTH_MODE", auth_mode)
     else:
-        add("WARN", "AUTH_MODE", f"{auth_mode} (development/demo only)")
+        add("WARN", "AUTH_MODE", "disabled (development/demo only)")
 
     if auth_mode == "local":
         if os.environ.get("BOOTSTRAP_TOKEN", "").strip():
@@ -127,6 +129,14 @@ def run_checks() -> List[Tuple[str, str, str]]:
 
     trust_proxy = os.environ.get("TRUST_PROXY", "").strip().lower() in ("1", "true", "yes")
     add("PASS" if (not is_prod or trust_proxy) else "WARN", "TRUST_PROXY", "enabled" if trust_proxy else "disabled (enable behind Caddy/Nginx/PaaS)")
+    ip_header = os.environ.get("CLIENT_IP_HEADER", "").strip()
+    hops = os.environ.get("TRUST_PROXY_HOPS", "").strip() or "1"
+    if ip_header and not trust_proxy:
+        add("WARN", "Visitor address", f"CLIENT_IP_HEADER={ip_header} is ignored until TRUST_PROXY=1")
+    elif not hops.isdigit() or int(hops) < 1:
+        add("FAIL", "Visitor address", f"TRUST_PROXY_HOPS='{hops}' must be a whole number of 1 or more")
+    elif trust_proxy:
+        add("PASS", "Visitor address", f"from {ip_header}" if ip_header else f"from X-Forwarded-For, {hops} proxy hop(s)")
 
     # 6. Storage directories
     data_dir = os.environ.get("DATA_DIR", "").strip()

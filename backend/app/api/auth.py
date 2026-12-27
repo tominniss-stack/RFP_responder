@@ -70,17 +70,27 @@ def _check_bootstrap_token(supplied: str) -> None:
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Invalid setup token.")
 
 
+def _header_values(request: Request, name: str) -> List[str]:
+    return [v.strip() for line in request.headers.getlist(name) for v in line.split(",") if v.strip()]
+
+
 def _client_ip(request: Request) -> str:
+    """The visitor's address, used for the per-address login limit.
+
+    Values are read from the right because proxies add theirs after anything the visitor sent.
+    """
     if os.environ.get("TRUST_PROXY", "").strip().lower() in ("1", "true", "yes"):
-        xff = request.headers.get("x-forwarded-for", "").strip()
-        if xff:
-            parts = [p.strip() for p in xff.split(",") if p.strip()]
-            if parts:
-                try:
-                    hops = max(1, int(os.environ.get("TRUST_PROXY_HOPS", "1")))
-                except ValueError:
-                    hops = 1
-                return parts[-min(len(parts), hops)]
+        host_header = os.environ.get("CLIENT_IP_HEADER", "").strip()
+        named = _header_values(request, host_header) if host_header else []
+        if named:
+            return named[-1]
+        forwarded = _header_values(request, "x-forwarded-for")
+        if forwarded:
+            try:
+                hops = max(1, int(os.environ.get("TRUST_PROXY_HOPS", "1")))
+            except ValueError:
+                hops = 1
+            return forwarded[-min(len(forwarded), hops)]
     return request.client.host if request.client else "unknown"
 
 

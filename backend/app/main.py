@@ -11,6 +11,7 @@ from urllib.parse import urlparse, urlsplit
 logger = logging.getLogger(__name__)
 
 from fastapi import Depends, FastAPI, HTTPException, Request, status
+from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, JSONResponse
 
@@ -35,7 +36,8 @@ _DISABLE_DOCS = _IS_PROD or os.environ.get("DISABLE_DOCS", "").strip().lower() i
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     """Initialise the database (tables + seed defaults) on startup."""
-    if _IS_PROD and get_auth_mode() == "disabled" and os.environ.get("ALLOW_UNAUTHENTICATED_PROD", "") != "1":
+    auth_mode = get_auth_mode()  # raises on a misspelt value, so the server never starts without its login
+    if _IS_PROD and auth_mode == "disabled" and os.environ.get("ALLOW_UNAUTHENTICATED_PROD", "") != "1":
         raise RuntimeError(
             "Refusing to start in production with AUTH_MODE=disabled. "
             "Configure AUTH_MODE=local|clerk|auth0|okta (or set ALLOW_UNAUTHENTICATED_PROD=1 explicitly)."
@@ -66,6 +68,13 @@ app = FastAPI(
     openapi_url=None if _DISABLE_DOCS else "/openapi.json",
     lifespan=lifespan,
 )
+
+
+@app.exception_handler(RequestValidationError)
+async def validation_error_handler(request: Request, exc: RequestValidationError):
+    """Say what was wrong without repeating it: the value may be a password, or a number JSON can't carry."""
+    problems = [{key: err[key] for key in ("type", "loc", "msg")} for err in exc.errors()]
+    return JSONResponse(status_code=422, content={"detail": problems})
 
 
 def _allowed_origins() -> list:

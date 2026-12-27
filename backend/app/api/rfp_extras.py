@@ -27,11 +27,12 @@ from app.services.assessment import (
     get_assessment_engine_info,
     get_latest_assessment,
 )
-from app.services.auth import Principal, enforce_ai_rate_limit, enforce_endpoint_rate_limit, get_auth_mode, get_current_principal, record_audit_event, require_roles
+from app.services.auth import Principal, enforce_ai_rate_limit, enforce_endpoint_rate_limit, get_auth_mode, get_current_principal, record_audit_event, record_rfp_contributor, require_roles
 from app.services.docx_export import build_rfp_docx_bytes
 from app.services.learning import FEEDBACK_CATEGORY_LABELS, get_applicable_learnings, get_won_tov_exemplars
 from app.services.llm import LLMProviderError, resolve_engine
 from app.services.pdf_export import build_rfp_pdf_bytes
+from app.services.review import bid_content_version
 from app.services.vector_store import sync_vector_store_from_db
 
 router = APIRouter(tags=["RFP Workflow & Pricing"])
@@ -78,8 +79,6 @@ def _seed_price_lines_from_master(conn: sqlite3.Connection, rfp_id: int) -> int:
             (rfp_id, m["id"], m["description"], m["unit"], float(m["amount"]), idx),
         )
         inserted += 1
-    if inserted:
-        conn.commit()
     return inserted
 
 
@@ -97,25 +96,12 @@ def _reset_approval_if_approved(
     principal: Principal,
     reason: str,
 ) -> None:
-    cur_c = conn.execute("SELECT COALESCE(contributors_json, '[]'), approval_status FROM rfps WHERE id = ?;", (rfp_id,)).fetchone()
-    contribs = set()
-    if cur_c:
-        try:
-            contribs = set(json.loads(cur_c[0] or "[]"))
-        except Exception:
-            contribs = set()
-    if principal.email:
-        contribs.add(principal.email.lower())
-    conn.execute(
-        "UPDATE rfps SET last_edited_by = ?, contributors_json = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?;",
-        (principal.email, json.dumps(sorted(contribs)), rfp_id),
-    )
-    if cur_c and cur_c[1] == "approved":
-        conn.execute(
-            "UPDATE rfps SET approval_status = 'in_review', approved_by = '', approved_at = NULL, updated_at = CURRENT_TIMESTAMP WHERE id = ?;",
-            (rfp_id,),
-        )
-        record_audit_event(conn, principal, "rfp.approval_invalidated", "rfp", str(rfp_id), reason)
+    """Record a pricing edit and reset any approval.
+
+    Call it before anything commits (record_audit_event does), so the price change, the editor's name
+    and the reset are saved together or not at all.
+    """
+    record_rfp_contributor(conn, rfp_id, principal, invalidate_approval=True, reason=reason)
     conn.commit()
 
 
@@ -501,7 +487,7 @@ def set_rfp_approval(
     conn: sqlite3.Connection = Depends(get_db),
     principal: Principal = Depends(get_current_principal),
 ):
-    rfp = _ensure_rfp(conn, rfp_id)
+    _ensure_rfp(conn, rfp_id)
     # Regular editors can submit for review or return to draft;
     # final sign-off / changes requested belongs to reviewers (viewer), brand_lead, or admin.
     if payload.approval_status in ("approved", "changes_requested") and principal.role == "editor":
@@ -509,6 +495,11 @@ def set_rfp_approval(
             status_code=status.HTTP_403_FORBIDDEN,
             detail="Submit the proposal for review; a reviewer, brand/commercial lead, or admin must record final approval.",
         )
+
+    # Nobody can edit the bid between the checks below and the update.
+    conn.commit()
+    conn.execute("BEGIN IMMEDIATE;")
+    rfp = _ensure_rfp(conn, rfp_id)
 
     # Multi-user segregation of duties: block ANY contributor (including 2-step edits) from approving
     if (
@@ -529,6 +520,18 @@ def set_rfp_approval(
             raise HTTPException(
                 status_code=status.HTTP_403_FORBIDDEN,
                 detail="Segregation of duties: another reviewer, brand lead, or admin must approve changes you contributed to.",
+            )
+
+    if payload.approval_status == "approved":
+        if not payload.content_version:
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                detail="Reload the bid before approving it, so the approval covers the version you read.",
+            )
+        if payload.content_version != bid_content_version(conn, rfp_id):
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail="This bid changed after you opened it. Check the latest version, then approve.",
             )
 
     approved_by = principal.email if payload.approval_status == "approved" else ""
@@ -635,8 +638,8 @@ def sync_rfp_pricing_from_master(
     rfp = _ensure_rfp(conn, rfp_id)
     inserted = _seed_price_lines_from_master(conn, rfp_id)
     if inserted:
-        record_audit_event(conn, principal, "rfp.pricing_sync_master", "rfp", str(rfp_id), f"Synced {inserted} master rate lines")
         _reset_approval_if_approved(conn, rfp_id, principal, "Master pricing lines synced after approval")
+        record_audit_event(conn, principal, "rfp.pricing_sync_master", "rfp", str(rfp_id), f"Synced {inserted} master rate lines")
     result = _redact_pricing_for_principal(conn, principal, compute_rfp_pricing(conn, _ensure_rfp(conn, rfp_id)))
     result["inserted"] = inserted
     return result
@@ -682,9 +685,8 @@ def add_rfp_price_line(
             max_order + 1,
         ),
     )
-    conn.commit()
-    record_audit_event(conn, principal, "rfp.pricing_line_add", "rfp", str(rfp_id), payload.description.strip())
     _reset_approval_if_approved(conn, rfp_id, principal, "Pricing line added after approval")
+    record_audit_event(conn, principal, "rfp.pricing_line_add", "rfp", str(rfp_id), payload.description.strip())
     return _redact_pricing_for_principal(conn, principal, compute_rfp_pricing(conn, _ensure_rfp(conn, rfp_id)))
 
 
@@ -745,7 +747,7 @@ def update_rfp_price_line(
             f"UPDATE rfp_price_lines SET {', '.join(updates)} WHERE id = ? AND rfp_id = ?;",
             values,
         )
-        conn.commit()
+        _reset_approval_if_approved(conn, rfp_id, principal, f"Pricing line #{line_id} edited after approval")
         diffs = []
         for col in ("override_amount", "cost_rate", "quantity", "line_discount_pct", "vat_rate", "included"):
             if col in data or (col == "override_amount" and clear_override) or (col == "cost_rate" and clear_cost_rate):
@@ -761,7 +763,6 @@ def update_rfp_price_line(
             str(rfp_id),
             f"Line #{line_id} ({existing['description']}): " + ("; ".join(diffs) if diffs else "updated"),
         )
-        _reset_approval_if_approved(conn, rfp_id, principal, f"Pricing line #{line_id} edited after approval")
 
     return _redact_pricing_for_principal(conn, principal, compute_rfp_pricing(conn, _ensure_rfp(conn, rfp_id)))
 
@@ -780,9 +781,8 @@ def delete_rfp_price_line(
     )
     if cur.rowcount == 0:
         raise HTTPException(status_code=404, detail="Pricing line not found.")
-    conn.commit()
-    record_audit_event(conn, principal, "rfp.pricing_line_delete", "rfp", str(rfp_id), f"Removed line #{line_id}")
     _reset_approval_if_approved(conn, rfp_id, principal, f"Pricing line #{line_id} removed after approval")
+    record_audit_event(conn, principal, "rfp.pricing_line_delete", "rfp", str(rfp_id), f"Removed line #{line_id}")
     return _redact_pricing_for_principal(conn, principal, compute_rfp_pricing(conn, _ensure_rfp(conn, rfp_id)))
 
 
@@ -812,7 +812,7 @@ def update_rfp_pricing_settings(
             f"UPDATE rfps SET {', '.join(clauses)}, updated_at = CURRENT_TIMESTAMP WHERE id = ?;",
             list(data.values()) + [rfp_id],
         )
-        conn.commit()
+        _reset_approval_if_approved(conn, rfp_id, principal, "Discount or VAT settings changed after approval")
         diffs = [f"{k}: {rfp[k] if k in rfp.keys() else None} → {v}" for k, v in sorted(data.items()) if str(rfp[k] if k in rfp.keys() else None) != str(v)]
         record_audit_event(
             conn,
@@ -822,7 +822,6 @@ def update_rfp_pricing_settings(
             str(rfp_id),
             "; ".join(diffs) or f"Discount/VAT updated: {', '.join(sorted(data.keys()))}",
         )
-        _reset_approval_if_approved(conn, rfp_id, principal, "Discount or VAT settings changed after approval")
     updated_rfp = _ensure_rfp(conn, rfp_id)
     return _redact_pricing_for_principal(conn, principal, compute_rfp_pricing(conn, updated_rfp))
 
@@ -862,7 +861,7 @@ def apply_pricing_table_to_section(
         )
         section_id = cur.lastrowid
 
-    conn.commit()
+    _reset_approval_if_approved(conn, rfp_id, principal, "Pricing schedule written to section after approval")
     record_audit_event(
         conn,
         principal,
@@ -871,7 +870,6 @@ def apply_pricing_table_to_section(
         str(rfp_id),
         f"Applied deterministic schedule (net £{pricing['totals']['net_ex_vat']:,.2f}) to section #{section_id}",
     )
-    _reset_approval_if_approved(conn, rfp_id, principal, "Pricing schedule written to section after approval")
     client_totals = _redact_pricing_for_principal(conn, principal, pricing)["totals"]
     return {"section_id": section_id, "markdown": md, "totals": client_totals}
 

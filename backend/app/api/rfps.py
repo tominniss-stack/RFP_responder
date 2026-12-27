@@ -4,6 +4,7 @@ import email
 from email import policy
 import json
 import logging
+import math
 import os
 import re
 import sqlite3
@@ -14,14 +15,18 @@ logger = logging.getLogger(__name__)
 
 from fastapi import APIRouter, Depends, HTTPException, Request, Response, status
 from fastapi.responses import JSONResponse
+from pydantic import ValidationError
 
 from app.database import get_db
 from app.schemas import (
+    MAX_MONEY,
     RFPCreate,
     RFPUpdate,
     RFPListItem,
     RFPDetailResponse,
+    RFPUploadDetails,
     RFPUploadResponse,
+    SectionCreate,
     SectionResponse,
     SectionUpdate,
     ClassificationResult,
@@ -40,6 +45,7 @@ from app.services.ingestion import (
 from app.services.llm import classify_rfp_sections_with_meta, call_model_with_meta, resolve_engine, LLMProviderError
 from app.services.auth import Principal, enforce_ai_rate_limit, enforce_endpoint_rate_limit, get_current_principal, record_audit_event, record_rfp_contributor
 from app.services.export import execute_export
+from app.services.review import bid_content_version
 
 router = APIRouter(tags=["RFPs"])
 
@@ -200,6 +206,15 @@ async def upload_rfp(
             content={"error": "Client name is required", "detail": "Client name is required"},
         )
 
+    try:
+        details = RFPUploadDetails(**{name: fields.get(name) or None for name in RFPUploadDetails.model_fields})
+    except ValidationError as exc:
+        problem = exc.errors()[0]
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail=f"{problem['loc'][0]}: {problem['msg'].removeprefix('Value error, ')}",
+        )
+
     filename = filename or fields.get("filename") or "uploaded_document.docx"
     raw_fb = fields.get("file_bytes")
     if (
@@ -321,14 +336,16 @@ async def upload_rfp(
     if raw_val is not None and str(raw_val).strip():
         try:
             value = float(raw_val)
-        except ValueError:
+        except (TypeError, ValueError):
             pass
+    if value is not None and not (math.isfinite(value) and abs(value) <= MAX_MONEY):
+        value = None
 
-    date_submitted = fields.get("date_submitted") or None
-    deadline = fields.get("deadline") or None
-    budget_type = fields.get("budget_type") or "fixed"
-    budget_notes = fields.get("budget_notes") or None
-    text = fields.get("raw_details") or "\n\n".join(f"## {s.get('heading', '')}\n{s.get('original_text', '')}" for s in sections)
+    date_submitted = details.date_submitted
+    deadline = details.deadline
+    budget_type = details.budget_type or "fixed"
+    budget_notes = details.budget_notes
+    text = details.raw_details or "\n\n".join(f"## {s.get('heading', '')}\n{s.get('original_text', '')}" for s in sections)
     raw_services = fields.get("services") or fields.get("service_ids")
     service_ids = _parse_services_input(raw_services, conn, principal=principal)
     if not service_ids:
@@ -372,6 +389,7 @@ async def upload_rfp(
             "status": "pending",
         })
 
+    record_rfp_contributor(conn, rfp_id, principal)
     conn.commit()
 
     return {
@@ -450,6 +468,7 @@ def create_rfp(
                 (rfp_id, sec.get("heading") or f"Section {idx}", sec.get("original_text", ""), sec.get("sort_order", idx)),
             )
 
+    record_rfp_contributor(conn, rfp_id, principal)
     conn.commit()
 
     return {
@@ -547,12 +566,16 @@ def get_rfp_detail(
     conn: sqlite3.Connection = Depends(get_db),
 ):
     """Fetch complete RFP detail including sections, services, notes, and open questions."""
+    # Taken before the content is read: an edit in between then makes the version out of date, and
+    # approving with it is refused.
+    content_version = bid_content_version(conn, id)
     cur = conn.execute("SELECT * FROM rfps WHERE id = ?;", (id,))
     row = cur.fetchone()
     if not row:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="RFP not found")
 
     rfp_dict = dict(row)
+    rfp_dict["content_version"] = content_version
 
     # Services
     cur_svc = conn.execute(
@@ -596,11 +619,12 @@ def get_rfp_detail(
 @router.put("/rfps/{id}")
 def update_rfp(
     id: int,
-    payload: Dict[str, Any],
+    body: RFPUpdate,
     conn: sqlite3.Connection = Depends(get_db),
     principal: Principal = Depends(get_current_principal),
 ):
     """Update RFP metadata, status, outcome feedback, or linked services."""
+    payload = body.model_dump(exclude_unset=True)
     cur = conn.execute("SELECT * FROM rfps WHERE id = ?;", (id,))
     existing = cur.fetchone()
     if not existing:
@@ -669,6 +693,7 @@ def update_rfp(
             )
         payload["final_doc_link"] = link_val
 
+    diffs = []
     updates = []
     values = []
     for f in allowed_fields:
@@ -685,15 +710,12 @@ def update_rfp(
             f"UPDATE rfps SET {', '.join(updates)}, updated_at = CURRENT_TIMESTAMP WHERE id = ?;",
             values,
         )
-        diffs = []
         for f in ("status", "value", "local_only", "exclude_from_learning", "bid_owner"):
             if f in payload:
                 old_v = existing[f] if f in existing.keys() else None
                 new_v = 1 if (f in ("local_only", "exclude_from_learning") and payload[f]) else (0 if f in ("local_only", "exclude_from_learning") else payload[f])
                 if str(old_v) != str(new_v):
                     diffs.append(f"{f}: {old_v} → {new_v}")
-        if diffs:
-            record_audit_event(conn, principal, "rfp.update", "rfp", str(id), "; ".join(diffs))
 
     # Service associations update
     if "services" in payload or "service_ids" in payload:
@@ -710,6 +732,10 @@ def update_rfp(
     if substantive_fields & set(payload.keys()):
         record_rfp_contributor(conn, id, principal, invalidate_approval=True, reason="RFP details edited after approval")
 
+    # Commits, so it comes last: a request that fails above must leave nothing saved, or an approved
+    # bid could be changed without its approval being reset.
+    if diffs:
+        record_audit_event(conn, principal, "rfp.update", "rfp", str(id), "; ".join(diffs))
     conn.commit()
 
     if "local_only" in payload and bool(payload["local_only"]) != bool(existing["local_only"]):
@@ -896,16 +922,30 @@ def reorder_sections(
     return {"status": "ok", "reordered": len(section_ids)}
 
 
+SECTION_CLASSIFICATIONS = ["boilerplate", "pricing", "strategic_decision", "strategic", "gap", "compliance_admin"]
+
+
+def _clean_classification(raw: str) -> str:
+    cat = raw.lower().strip().replace(" ", "_")
+    if cat not in SECTION_CLASSIFICATIONS:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail=f"Invalid classification category. Allowed: {SECTION_CLASSIFICATIONS}",
+        )
+    return cat
+
+
 @router.put("/rfps/{id}/sections/{section_id}", response_model=SectionResponse)
 @router.patch("/rfps/{id}/sections/{section_id}", response_model=SectionResponse)
 def update_section(
     id: int,
     section_id: int,
-    payload: Dict[str, Any],
+    body: SectionUpdate,
     conn: sqlite3.Connection = Depends(get_db),
     principal: Principal = Depends(get_current_principal),
 ):
     """Manually override section classification, heading, draft content, or status."""
+    payload = body.model_dump(exclude_unset=True)
     cur = conn.execute(
         "SELECT * FROM rfp_sections WHERE id = ? AND rfp_id = ?;",
         (section_id, id),
@@ -917,23 +957,8 @@ def update_section(
             detail="Section not found or does not belong to specified RFP",
         )
 
-    allowed_categories = [
-        "boilerplate",
-        "pricing",
-        "strategic_decision",
-        "strategic",
-        "gap",
-        "compliance_admin",
-    ]
-
     if "classification" in payload:
-        cat = str(payload["classification"]).lower().strip().replace(" ", "_")
-        if cat not in allowed_categories:
-            raise HTTPException(
-                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
-                detail=f"Invalid classification category. Allowed: {allowed_categories}",
-            )
-        payload["classification"] = cat
+        payload["classification"] = _clean_classification(payload["classification"])
 
     if "status" in payload:
         st = str(payload["status"]).lower().strip()
@@ -1017,7 +1042,7 @@ def update_section(
 @router.post("/rfps/{id}/sections", response_model=SectionResponse, status_code=status.HTTP_201_CREATED)
 def add_section(
     id: int,
-    payload: Dict[str, Any],
+    payload: SectionCreate,
     conn: sqlite3.Connection = Depends(get_db),
     principal: Principal = Depends(get_current_principal),
 ):
@@ -1026,18 +1051,18 @@ def add_section(
     if not cur.fetchone():
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="RFP not found")
 
-    heading = (payload.get("heading") or "").strip()
+    heading = (payload.heading or "").strip()
     if not heading:
         heading = "New Section"
 
-    original_text = payload.get("original_text", "")
-    classification = payload.get("classification") or "strategic_decision"
+    original_text = payload.original_text or ""
+    classification = _clean_classification(payload.classification or "strategic_decision")
 
     # Compute sort order
     cur_order = conn.execute("SELECT MAX(sort_order) FROM rfp_sections WHERE rfp_id = ?;", (id,))
     max_order = cur_order.fetchone()[0]
     next_order = (max_order or 0) + 1
-    sort_order = payload.get("sort_order", next_order)
+    sort_order = payload.sort_order if payload.sort_order is not None else next_order
 
     cur_ins = conn.execute(
         """

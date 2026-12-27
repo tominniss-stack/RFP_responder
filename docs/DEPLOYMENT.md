@@ -59,10 +59,10 @@ fly deploy
 [`fly.toml`](../fly.toml) keeps `min_machines_running = 1` and `auto_stop_machines = "off"` so the SQLite volume stays attached cleanly.
 
 ### Railway
-Connect the repo (uses [`railway.toml`](../railway.toml) and root `Dockerfile`), attach a persistent **Volume** mounted at `/data`, set `APP_ENV=production`, `SERVE_FRONTEND=1`, `DATA_DIR=/data`, `AUTH_MODE=local`, `TRUST_PROXY=1`, `COOKIE_SECURE=true`, `ENCRYPTION_KEY`, and `BOOTSTRAP_TOKEN`. Keep replicas at `1`.
+Connect the repo (uses [`railway.toml`](../railway.toml) and root `Dockerfile`), attach a persistent **Volume** mounted at `/data`, set `APP_ENV=production`, `SERVE_FRONTEND=1`, `DATA_DIR=/data`, `AUTH_MODE=local`, `TRUST_PROXY=1`, `CLIENT_IP_HEADER=X-Real-IP`, `COOKIE_SECURE=true`, `ENCRYPTION_KEY`, and `BOOTSTRAP_TOKEN`. Keep replicas at `1`.
 
 ### Heroku / Dokku / Buildpack hosts
-[`Procfile`](../Procfile) starts Uvicorn binding `0.0.0.0:$PORT`. Attach persistent storage (or mount `/data`) before running in production.
+[`Procfile`](../Procfile) starts Uvicorn binding `0.0.0.0:$PORT` with `APP_ENV=production`, so it refuses to start until you set `AUTH_MODE` (use `local`, `clerk`, `auth0` or `okta`). Also set `BOOTSTRAP_TOKEN`, `ENCRYPTION_KEY` and `TRUST_PROXY=1`, and attach persistent storage (or mount `/data`) before running in production.
 
 ---
 
@@ -116,7 +116,19 @@ Supabase provides Postgres, `pgvector`, Storage, and Auth — not a persistent P
 
 - **First admin account:** Open the deployed URL in `AUTH_MODE=local` and complete the bootstrap form, entering the `BOOTSTRAP_TOKEN` you set on the server. In production the form is refused until `BOOTSTRAP_TOKEN` is set, so a stranger who finds a fresh deployment first cannot claim it. The token is only used once; you can remove it after the first admin exists.
 - **SSO instead:** use Clerk / Auth0 / Okta with matching `*_ISSUER` / `*_DOMAIN` and `*_AUDIENCE`. With Clerk, set `CLERK_ORG_ID` to your organisation: only its members can sign in, and Clerk's `org:admin` / `org:member` roles are ignored without it (users must have that organisation active in their session).
-- **SSO roles:** each account needs a role of `admin`, `brand_lead`, `editor` or `viewer` in its token (`role`, `groups` or `https://rfp-assistant/role`). Accounts without one are refused, except members of `CLERK_ORG_ID`, who become viewers. Viewers can read every bid and approve proposals, so set `SSO_DEFAULT_ROLE=viewer` only if that is fine for everyone your provider signs in.
+- **SSO roles:** each account needs a role of `admin`, `brand_lead`, `editor` or `viewer` in its token (`role`, `groups` or `https://rfp-assistant/role`). Accounts without one are refused, except members of `CLERK_ORG_ID`, who become viewers. Viewers can read every bid (including its budget notes) and approve proposals, so set `SSO_DEFAULT_ROLE=viewer` only if that is fine for everyone your provider signs in.
+- **Approvals:** nobody can approve a bid they created or edited, and an approval is refused if the bid changed after the reviewer opened it. If one person does everything, set `ALLOW_SELF_APPROVAL=1`.
+- **Sign-in limit behind a proxy:** 20 wrong passwords from one address block sign-ins from it for five minutes. If the app sees every visitor as the same address, one person can lock everyone out, so tell it where to find the real one:
+
+  | In front of the app | Setting |
+  | --- | --- |
+  | Your own Caddy or Nginx, Heroku | `TRUST_PROXY=1` |
+  | Fly.io (set in `fly.toml`) | `TRUST_PROXY=1`, `CLIENT_IP_HEADER=Fly-Client-IP` |
+  | Railway | `TRUST_PROXY=1`, `CLIENT_IP_HEADER=X-Real-IP` |
+  | Render (set in `render.yaml`) | `TRUST_PROXY=1`, `CLIENT_IP_HEADER=CF-Connecting-IP` |
+  | Several proxies of your own | `TRUST_PROXY=1`, `TRUST_PROXY_HOPS=<how many>` |
+
+  Only name a header your host always sets itself; otherwise visitors can send their own and avoid the limit. If you add another proxy in front of one of these hosts (Cloudflare, or a Vercel/Netlify rewrite), the host's header holds that proxy's address, so use the header that proxy sets instead, and block direct access to the host so nobody can go round it.
 - **Preflight check:**
   ```bash
   python3 scripts/preflight.py --env-file .env

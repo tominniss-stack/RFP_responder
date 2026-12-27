@@ -7,6 +7,19 @@
 
 const API_BASE = (import.meta.env?.VITE_API_BASE_URL || '/api').replace(/\/$/, '');
 
+// The API sends either a sentence or a list of { loc, msg } field problems.
+function describeDetail(detail) {
+  if (typeof detail === 'string') return detail;
+  if (!Array.isArray(detail)) return JSON.stringify(detail);
+  return detail
+    .map((d) => {
+      const field = Array.isArray(d.loc) ? d.loc.filter((p) => p !== 'body').join(' ').replace(/_/g, ' ') : '';
+      const msg = String(d.msg || 'is not valid').replace(/^Value error, /, '');
+      return field ? `${field}: ${msg}` : msg;
+    })
+    .join(' ');
+}
+
 async function request(endpoint, options = {}) {
   const url = `${API_BASE}${endpoint}`;
   
@@ -46,7 +59,7 @@ async function request(endpoint, options = {}) {
 
     if (!response.ok) {
       const errorMsg = (data && data.detail) 
-        ? (typeof data.detail === 'string' ? data.detail : JSON.stringify(data.detail))
+        ? describeDetail(data.detail)
         : (data && data.message ? data.message : `HTTP error ${response.status}: ${response.statusText}`);
       const error = new Error(errorMsg);
       error.status = response.status;

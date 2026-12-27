@@ -418,7 +418,8 @@ class TestWhitelabelBundleAuth(unittest.TestCase):
             self.assertEqual(c_res.status_code, 201)
             cid = c_res.json()["id"]
             self.assertEqual(self.client.patch(f"/api/rfps/{rid}/comments/{cid}", json={"status": "resolved"}).status_code, 200)
-            app_res = self.client.post(f"/api/rfps/{rid}/approval", json={"approval_status": "approved", "approval_notes": "Good to send"})
+            seen = self.client.get(f"/api/rfps/{rid}").json()["content_version"]
+            app_res = self.client.post(f"/api/rfps/{rid}/approval", json={"approval_status": "approved", "approval_notes": "Good to send", "content_version": seen})
             self.assertEqual(app_res.status_code, 200)
             self.assertEqual(app_res.json()["approved_by"], "rev@ex.com")
             self.assertEqual(self.client.delete(f"/api/rfps/{rid}").status_code, 403)
@@ -570,7 +571,8 @@ class TestWhitelabelBundleAuth(unittest.TestCase):
         }).json()
 
         def approve():
-            res = self.client.post(f"/api/rfps/{rid}/approval", json={"approval_status": "approved"})
+            seen = self.client.get(f"/api/rfps/{rid}").json()["content_version"]
+            res = self.client.post(f"/api/rfps/{rid}/approval", json={"approval_status": "approved", "content_version": seen})
             self.assertEqual(res.status_code, 200)
 
         def approval_status():

@@ -36,6 +36,8 @@ function useMap(initial = {}) {
   return [map, set, unset, setMap];
 }
 
+const savedText = (section) => section.final_content || section.draft_content || '';
+
 export default function RFPDetail({ rfpId, onBack, branding = {}, isDark = false, authStatus = null }) {
   const toast = useToast();
   const confirm = useConfirm();
@@ -107,6 +109,10 @@ export default function RFPDetail({ rfpId, onBack, branding = {}, isDark = false
   const [pinnedHints, setPinnedHints, unsetPinnedHint] = useMap();
 
   const sectionRefs = useRef({});
+  const loadedSections = useRef([]);
+  useEffect(() => {
+    loadedSections.current = rfp?.sections || [];
+  }, [rfp]);
 
   const refreshMeta = useCallback(async () => {
     try {
@@ -123,10 +129,19 @@ export default function RFPDetail({ rfpId, onBack, branding = {}, isDark = false
 
   const refresh = useCallback(async () => {
     const data = await api.getRFP(rfpId);
+    // Show text other people changed, but never replace something typed here and not yet saved.
+    const before = Object.fromEntries(loadedSections.current.map((s) => [s.id, savedText(s)]));
+    setEditorContents((prev) => {
+      const next = { ...prev };
+      (data.sections || []).forEach((s) => {
+        if (!canEditBid || next[s.id] === undefined || next[s.id] === before[s.id]) next[s.id] = savedText(s);
+      });
+      return next;
+    });
     setRfp(data);
     refreshMeta();
     return data;
-  }, [rfpId, refreshMeta]);
+  }, [rfpId, refreshMeta, setEditorContents, canEditBid]);
 
   useEffect(() => {
     let cancelled = false;
@@ -145,7 +160,7 @@ export default function RFPDetail({ rfpId, onBack, branding = {}, isDark = false
         setExcludeFromLearning(Boolean(data.exclude_from_learning));
         const initial = {};
         (data.sections || []).forEach((s) => {
-          initial[s.id] = s.final_content || s.draft_content || '';
+          initial[s.id] = savedText(s);
         });
         setEditorContents(initial);
         refreshMeta();
@@ -500,6 +515,7 @@ export default function RFPDetail({ rfpId, onBack, branding = {}, isDark = false
     setRfp((prev) => ({ ...prev, sections: updated }));
     try {
       await api.reorderSections(rfp.id, updated.map((s) => s.id));
+      await refresh();
     } catch (err) {
       await refresh();
       toast.error(err.message || 'Failed to save section order.');
@@ -512,6 +528,8 @@ export default function RFPDetail({ rfpId, onBack, branding = {}, isDark = false
     setUpdatingSection(sectionId, true);
     try {
       await api.updateSection(rfp.id, sectionId, patch);
+      const old = previous.find((s) => s.id === sectionId);
+      if (patch.heading !== undefined && patch.heading !== old?.heading) await refresh();
     } catch (err) {
       setRfp((prev) => ({ ...prev, sections: previous }));
       toast.error(`Failed to update ${label}: ${err.message}`);
@@ -1059,7 +1077,7 @@ export default function RFPDetail({ rfpId, onBack, branding = {}, isDark = false
             await run(
               async () => {
                 await api.updateRFP(rfp.id, { value: netVal });
-                setRfp((prev) => ({ ...prev, value: netVal }));
+                await refresh();
               },
               { success: `Bid value updated to £${Number(netVal).toLocaleString('en-GB', { minimumFractionDigits: 2 })}.`, failure: 'Could not update bid value.' }
             );
@@ -1067,6 +1085,7 @@ export default function RFPDetail({ rfpId, onBack, branding = {}, isDark = false
           onApplied={async () => {
             await refresh();
           }}
+          onChanged={refresh}
         />
       )}
 
@@ -1091,6 +1110,7 @@ export default function RFPDetail({ rfpId, onBack, branding = {}, isDark = false
           sections={sorted}
           userRole={userRole}
           onRFPUpdated={(updated) => setRfp((prev) => ({ ...prev, ...updated }))}
+          onReload={refresh}
         />
       )}
 

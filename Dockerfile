@@ -2,7 +2,7 @@
 # Ideal for Render, Railway, Fly.io, DigitalOcean App Platform, Coolify, Dokploy, and Kubernetes.
 # For the two-container local mock demo, use `docker compose up --build` instead.
 
-FROM node:20-slim@sha256:2cf067cfed83d5ea958367df9f966191a942351a2df77d6f0193e162b5febfc0 AS frontend-build
+FROM node:24-slim@sha256:57701ab7c5e907b8a28c043c4ae5dad66156fc2016bc05602f07d688cf2c0202 AS frontend-build
 WORKDIR /build/frontend
 COPY frontend/package.json frontend/package-lock.json ./
 RUN npm ci --no-audit --no-fund

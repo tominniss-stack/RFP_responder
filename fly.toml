@@ -19,6 +19,7 @@ primary_region = "lhr"
   HOST = "0.0.0.0"
   AUTH_MODE = "local"
   TRUST_PROXY = "1"
+  CLIENT_IP_HEADER = "Fly-Client-IP"
   COOKIE_SECURE = "true"
   REQUIRE_APPROVAL_TO_EXPORT = "1"
 

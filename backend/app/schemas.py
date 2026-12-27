@@ -1,7 +1,47 @@
 """Pydantic v2 schemas for data validation and API serialization."""
 
-from typing import List, Optional, Any, Union, Literal, Dict
-from pydantic import BaseModel, Field, ConfigDict, field_validator
+import math
+from typing import Annotated, List, Optional, Any, Union, Literal, Dict
+from pydantic import AfterValidator, BaseModel, BeforeValidator, Field, ConfigDict, field_validator
+
+
+# ---------------------------------------------------------------------------
+# Shared field types
+# ---------------------------------------------------------------------------
+
+# Upper limits keep NaN, infinity and sizes the pricing arithmetic can't round out of the database.
+MAX_MONEY = 1_000_000_000_000
+MAX_QUANTITY = 1_000_000
+
+BidValue = Annotated[float, Field(ge=-MAX_MONEY, le=MAX_MONEY, allow_inf_nan=False)]
+
+
+def _check_date_text(v: str) -> str:
+    # SQLite turns number-like text in a DATE column into a number, which can't be read back as a date.
+    try:
+        float(v)
+    except ValueError:
+        return v
+    raise ValueError("Enter a date such as 2026-03-31.")
+
+
+DateText = Annotated[str, Field(max_length=60), AfterValidator(_check_date_text)]
+
+
+def _stored_number(v: Any) -> Optional[float]:
+    try:
+        number = float(v)
+    except (TypeError, ValueError):
+        return None
+    return number if math.isfinite(number) else None
+
+
+# For reading rows saved before input was checked: one bad value must not break a whole list.
+StoredNumber = Annotated[Optional[float], BeforeValidator(_stored_number)]
+StoredInt = Annotated[Optional[int], BeforeValidator(lambda v: v if isinstance(v, int) else None)]
+StoredOrder = Annotated[int, BeforeValidator(lambda v: v if isinstance(v, int) else 0)]
+StoredText = Annotated[Optional[str], BeforeValidator(lambda v: None if v is None else str(v))]
+StoredStatus = Annotated[str, BeforeValidator(lambda v: v or "draft")]
 
 
 # ---------------------------------------------------------------------------
@@ -298,17 +338,22 @@ class ReviewCommentResponse(BaseModel):
 class ApprovalUpdate(BaseModel):
     approval_status: Literal["draft", "in_review", "changes_requested", "approved"]
     approval_notes: Optional[str] = Field(default="", max_length=2000)
+    content_version: Optional[str] = Field(
+        default=None,
+        max_length=128,
+        description="content_version of the bid as the reviewer read it. Required to approve.",
+    )
 
 
 class RFPPriceLineCreate(BaseModel):
     price_item_id: Optional[int] = None
     description: str = Field(..., min_length=1, max_length=300)
     unit: Literal["day rate", "fixed", "monthly retainer"] = "day rate"
-    master_amount: float = Field(default=0, ge=0)
-    override_amount: Optional[float] = Field(default=None, ge=0)
-    cost_rate: Optional[float] = Field(default=None, ge=0)
+    master_amount: float = Field(default=0, ge=0, le=MAX_MONEY)
+    override_amount: Optional[float] = Field(default=None, ge=0, le=MAX_MONEY)
+    cost_rate: Optional[float] = Field(default=None, ge=0, le=MAX_MONEY)
     vat_rate: Optional[Literal["", "standard_20", "zero_0", "exempt"]] = ""
-    quantity: float = Field(default=1, gt=0)
+    quantity: float = Field(default=1, gt=0, le=MAX_QUANTITY)
     line_discount_pct: float = Field(default=0, ge=0, le=100)
     discount_reason: Optional[str] = Field(default="", max_length=120)
     internal_note: Optional[str] = Field(default="", max_length=1000)
@@ -318,11 +363,11 @@ class RFPPriceLineCreate(BaseModel):
 class RFPPriceLineUpdate(BaseModel):
     description: Optional[str] = Field(default=None, min_length=1, max_length=300)
     unit: Optional[Literal["day rate", "fixed", "monthly retainer"]] = None
-    override_amount: Optional[float] = Field(default=None, ge=0)
-    cost_rate: Optional[float] = Field(default=None, ge=0)
+    override_amount: Optional[float] = Field(default=None, ge=0, le=MAX_MONEY)
+    cost_rate: Optional[float] = Field(default=None, ge=0, le=MAX_MONEY)
     vat_rate: Optional[Literal["", "standard_20", "zero_0", "exempt"]] = None
     clear_cost_rate: bool = False
-    quantity: Optional[float] = Field(default=None, gt=0)
+    quantity: Optional[float] = Field(default=None, gt=0, le=MAX_QUANTITY)
     line_discount_pct: Optional[float] = Field(default=None, ge=0, le=100)
     discount_reason: Optional[str] = Field(default=None, max_length=120)
     internal_note: Optional[str] = Field(default=None, max_length=1000)
@@ -332,7 +377,7 @@ class RFPPriceLineUpdate(BaseModel):
 
 class RFPPricingSettingsUpdate(BaseModel):
     discount_type: Optional[Literal["none", "percent", "fixed"]] = None
-    discount_value: Optional[float] = Field(default=None, ge=0)
+    discount_value: Optional[float] = Field(default=None, ge=0, le=MAX_MONEY)
     discount_reason: Optional[str] = Field(default=None, max_length=120)
     discount_internal_note: Optional[str] = Field(default=None, max_length=1000)
     vat_mode: Optional[Literal["ex_vat", "uk_20", "exempt"]] = None
@@ -456,21 +501,38 @@ class SectionBase(BaseModel):
     sort_order: int = Field(default=0, description="1-indexed sequence order")
 
 
-class SectionCreate(SectionBase):
-    pass
-
-
-class SectionUpdate(BaseModel):
+class SectionCreate(BaseModel):
     heading: Optional[str] = None
     original_text: Optional[str] = None
     classification: Optional[str] = None
-    confidence: Optional[str] = None
+    sort_order: Optional[int] = Field(default=None, ge=0, le=1_000_000)
+
+    model_config = ConfigDict(coerce_numbers_to_str=True)
+
+
+class SectionUpdate(BaseModel):
+    """Only the fields actually sent are written."""
+
+    heading: Optional[str] = None
+    original_text: Optional[str] = None
+    classification: Optional[str] = None
+    confidence: Optional[Literal["high", "medium", "low"]] = None
     clarifying_question: Optional[str] = None
     suggested_default: Optional[str] = None
     draft_content: Optional[str] = None
     final_content: Optional[str] = None
     status: Optional[str] = None
-    sort_order: Optional[int] = None
+    sort_order: Optional[int] = Field(default=None, ge=0, le=1_000_000)
+    word_limit: Optional[int] = Field(default=None, ge=0, le=1_000_000)
+
+    model_config = ConfigDict(coerce_numbers_to_str=True)
+
+    @field_validator("heading", "original_text", "classification", "status", "sort_order")
+    @classmethod
+    def reject_null(cls, v: Any) -> Any:
+        if v is None:
+            raise ValueError("This field cannot be empty.")
+        return v
 
 
 class SectionResponse(SectionBase):
@@ -483,7 +545,8 @@ class SectionResponse(SectionBase):
     draft_content: Optional[str] = None
     final_content: Optional[str] = None
     status: str = Field(default="pending")
-    word_limit: Optional[int] = None
+    sort_order: StoredOrder = 0
+    word_limit: StoredInt = None
 
     model_config = ConfigDict(from_attributes=True)
 
@@ -561,9 +624,9 @@ class DraftGenerateResponse(BaseModel):
 
 class RFPCreate(BaseModel):
     client_name: str = Field(..., min_length=1, description="Client name")
-    value: Optional[float] = Field(default=None, description="Estimated deal value")
-    date_submitted: Optional[str] = Field(default=None, description="Submission deadline / date")
-    deadline: Optional[str] = Field(default=None, description="Submission deadline date (YYYY-MM-DD)")
+    value: Optional[BidValue] = Field(default=None, description="Estimated deal value")
+    date_submitted: Optional[DateText] = Field(default=None, description="Submission deadline / date")
+    deadline: Optional[DateText] = Field(default=None, description="Submission deadline date (YYYY-MM-DD)")
     budget_type: Optional[str] = Field(default="fixed", description="Budget type (e.g. fixed, under_budget, unknown, retainer, time_and_materials)")
     budget_notes: Optional[str] = Field(default=None, description="Contextual budget notes")
     raw_details: Optional[str] = Field(default=None, description="Pasted RFP brief, specification, or full requirements text")
@@ -573,11 +636,25 @@ class RFPCreate(BaseModel):
     service_ids: Optional[List[int]] = Field(default=None, description="Alternative key for service IDs")
 
 
+class RFPUploadDetails(BaseModel):
+    """Optional details sent alongside an uploaded document."""
+
+    date_submitted: Optional[DateText] = None
+    deadline: Optional[DateText] = None
+    budget_type: Optional[str] = None
+    budget_notes: Optional[str] = None
+    raw_details: Optional[str] = None
+
+    model_config = ConfigDict(coerce_numbers_to_str=True)
+
+
 class RFPUpdate(BaseModel):
+    """Only the fields actually sent are written."""
+
     client_name: Optional[str] = None
-    value: Optional[float] = None
-    date_submitted: Optional[str] = None
-    deadline: Optional[str] = None
+    value: Optional[BidValue] = None
+    date_submitted: Optional[DateText] = None
+    deadline: Optional[DateText] = None
     budget_type: Optional[str] = None
     budget_notes: Optional[str] = None
     raw_details: Optional[str] = None
@@ -591,19 +668,29 @@ class RFPUpdate(BaseModel):
     final_doc_link: Optional[str] = None
     hubspot_deal_id: Optional[str] = None
     salesforce_opportunity_id: Optional[str] = None
-    services: Optional[List[Union[int, str]]] = None
-    service_ids: Optional[List[int]] = None
+    local_only: Optional[bool] = None
+    services: Optional[Union[List[Union[int, str]], str]] = None
+    service_ids: Optional[Union[List[Union[int, str]], str]] = None
+
+    model_config = ConfigDict(coerce_numbers_to_str=True)
+
+    @field_validator("client_name", "status")
+    @classmethod
+    def reject_blank(cls, v: Optional[str]) -> str:
+        if not (v or "").strip():
+            raise ValueError("This field cannot be empty.")
+        return v
 
 
 class RFPListItem(BaseModel):
     id: int
     client_name: str
-    value: Optional[float] = None
-    date_submitted: Optional[str] = None
-    deadline: Optional[str] = None
+    value: StoredNumber = None
+    date_submitted: StoredText = None
+    deadline: StoredText = None
     budget_type: Optional[str] = None
     budget_notes: Optional[str] = None
-    status: str = "draft"
+    status: StoredStatus = "draft"
     bid_owner: Optional[str] = ""
     outcome_feedback: Optional[str] = None
     feedback_category: Optional[str] = ""
@@ -625,13 +712,13 @@ class RFPListItem(BaseModel):
 class RFPDetailResponse(BaseModel):
     id: int
     client_name: str
-    value: Optional[float] = None
-    date_submitted: Optional[str] = None
-    deadline: Optional[str] = None
+    value: StoredNumber = None
+    date_submitted: StoredText = None
+    deadline: StoredText = None
     budget_type: Optional[str] = None
     budget_notes: Optional[str] = None
     raw_details: Optional[str] = None
-    status: str = "draft"
+    status: StoredStatus = "draft"
     bid_owner: Optional[str] = ""
     outcome_feedback: Optional[str] = None
     feedback_category: Optional[str] = ""
@@ -647,6 +734,7 @@ class RFPDetailResponse(BaseModel):
     hubspot_deal_id: Optional[str] = None
     salesforce_opportunity_id: Optional[str] = ""
     last_edited_by: Optional[str] = ""
+    content_version: str = ""
     created_at: Optional[str] = None
     updated_at: Optional[str] = None
     services: List[Any] = Field(default_factory=list)
@@ -753,7 +841,7 @@ class PriceItemBase(BaseModel):
     service_id: Optional[int] = Field(default=None, description="Foreign key to services table")
     description: str = Field(..., min_length=1, description="Description of the role, deliverable, or retainer")
     unit: PricingUnit = Field(..., description="Pricing unit ('day rate', 'fixed', 'monthly retainer')")
-    amount: float = Field(..., ge=0.0, description="Monetary amount in GBP, must be non-negative")
+    amount: float = Field(..., ge=0.0, le=MAX_MONEY, description="Monetary amount in GBP, must be non-negative")
 
     @field_validator("description")
     @classmethod
@@ -772,7 +860,7 @@ class PriceItemUpdate(BaseModel):
     service_id: Optional[int] = None
     description: Optional[str] = None
     unit: Optional[PricingUnit] = None
-    amount: Optional[float] = Field(default=None, ge=0.0)
+    amount: Optional[float] = Field(default=None, ge=0.0, le=MAX_MONEY)
 
     @field_validator("description")
     @classmethod

@@ -11,7 +11,7 @@ const APPROVAL_META = {
   approved: { label: 'Approved', dot: 'bg-success', text: 'text-success' },
 };
 
-export default function ReviewApprovalPanel({ rfp, sections = [], userRole = 'admin', onRFPUpdated }) {
+export default function ReviewApprovalPanel({ rfp, sections = [], userRole = 'admin', onRFPUpdated, onReload }) {
   const toast = useToast();
   const confirm = useConfirm();
   const [comments, setComments] = useState([]);
@@ -22,6 +22,7 @@ export default function ReviewApprovalPanel({ rfp, sections = [], userRole = 'ad
 
   const [approvalNotes, setApprovalNotes] = useState(rfp.approval_notes || '');
   const [savingApproval, setSavingApproval] = useState(false);
+  const [changedNotice, setChangedNotice] = useState(false);
 
   const canApprove = ['admin', 'brand_lead', 'viewer'].includes(userRole);
   const approvalStatus = rfp.approval_status || 'draft';
@@ -106,7 +107,10 @@ export default function ReviewApprovalPanel({ rfp, sections = [], userRole = 'ad
       const res = await api.setApproval(rfp.id, {
         approval_status: nextStatus,
         approval_notes: approvalNotes,
+        // The version on this screen, so an approval can't cover edits made after it was opened.
+        content_version: rfp.content_version,
       });
+      setChangedNotice(false);
       toast.success(`Proposal marked "${(APPROVAL_META[nextStatus] || APPROVAL_META.draft).label}".`);
       onRFPUpdated?.({
         ...rfp,
@@ -117,6 +121,14 @@ export default function ReviewApprovalPanel({ rfp, sections = [], userRole = 'ad
       });
     } catch (err) {
       toast.error(err.message || 'Could not update approval status.');
+      if (err.status === 409) {
+        try {
+          await onReload?.();
+          setChangedNotice(true);
+        } catch (reloadErr) {
+          toast.error(reloadErr.message || 'Could not load the latest version.');
+        }
+      }
     } finally {
       setSavingApproval(false);
     }
@@ -147,6 +159,13 @@ export default function ReviewApprovalPanel({ rfp, sections = [], userRole = 'ad
           <p className="text-xs text-ink-muted border-l-2 border-success pl-3 py-1">
             Approved by <strong className="text-ink">{rfp.approved_by}</strong>
             {rfp.approved_at ? ` on ${new Date(rfp.approved_at).toLocaleString('en-GB')}` : ''}.
+          </p>
+        )}
+
+        {changedNotice && (
+          <p role="alert" className="text-xs text-ink border-l-2 border-warning pl-3 py-1">
+            This bid changed after you opened it, so it wasn’t approved. The latest version is now loaded: check the
+            sections and pricing, then approve.
           </p>
         )}
 

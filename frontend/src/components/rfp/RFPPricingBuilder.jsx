@@ -16,7 +16,7 @@ function money(val) {
   return `£${Number(val || 0).toLocaleString('en-GB', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
 }
 
-export default function RFPPricingBuilder({ rfpId, canEdit = true, rfpValue = null, onSyncBidValue, onApplied }) {
+export default function RFPPricingBuilder({ rfpId, canEdit = true, rfpValue = null, onSyncBidValue, onApplied, onChanged }) {
   const toast = useToast();
   const [data, setData] = useState(null);
   const [loading, setLoading] = useState(true);
@@ -72,6 +72,7 @@ export default function RFPPricingBuilder({ rfpId, canEdit = true, rfpValue = nu
     try {
       const res = await api.updateRFPPriceLine(rfpId, lineId, patch);
       hydrate(res);
+      await onChanged?.();
     } catch (err) {
       toast.error(err.message || 'Failed to update line item.');
     } finally {
@@ -84,6 +85,7 @@ export default function RFPPricingBuilder({ rfpId, canEdit = true, rfpValue = nu
     try {
       const res = await api.deleteRFPPriceLine(rfpId, lineId);
       hydrate(res);
+      await onChanged?.();
     } catch (err) {
       toast.error(err.message || 'Failed to remove line item.');
     } finally {
@@ -105,6 +107,7 @@ export default function RFPPricingBuilder({ rfpId, canEdit = true, rfpValue = nu
       });
       hydrate(res);
       setNewLine({ description: '', unit: 'day rate', master_amount: '', quantity: '1', discount_reason: '' });
+      await onChanged?.();
       toast.success('Custom line item added to this bid only.');
     } catch (err) {
       toast.error(err.message || 'Failed to add line item.');
@@ -127,6 +130,7 @@ export default function RFPPricingBuilder({ rfpId, canEdit = true, rfpValue = nu
       if (!marginRedacted) settingsPayload.discount_internal_note = bidSettings.discount_internal_note;
       const res = await api.updateRFPPricingSettings(rfpId, settingsPayload);
       hydrate(res);
+      await onChanged?.();
       toast.success('Bid discount and VAT settings saved.');
     } catch (err) {
       toast.error(err.message || 'Failed to save pricing settings.');
@@ -140,6 +144,7 @@ export default function RFPPricingBuilder({ rfpId, canEdit = true, rfpValue = nu
     try {
       const res = await api.syncRFPPricingMaster(rfpId);
       hydrate(res);
+      if (res.inserted) await onChanged?.();
       toast.success(res.inserted ? `Added ${res.inserted} new item(s) from master rate card.` : 'Already synced with master rate card.');
     } catch (err) {
       toast.error(err.message || 'Sync failed.');
