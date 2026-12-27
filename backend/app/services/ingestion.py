@@ -13,11 +13,27 @@ from pathlib import Path
 import re
 import time
 from typing import Any, Dict, List, Optional, Union
-import xml.etree.ElementTree as ET
+try:
+    from defusedxml import ElementTree as ET
+except ImportError:  # pragma: no cover - fallback when optional package absent
+    import xml.etree.ElementTree as ET
 import zipfile
 
 DOCX_NS = {"w": "http://schemas.openxmlformats.org/wordprocessingml/2006/main"}
-UPLOAD_DIR = Path(__file__).resolve().parent.parent.parent / "data" / "uploads"
+
+
+def _default_upload_dir() -> Path:
+    explicit = os.getenv("UPLOAD_DIR", "").strip()
+    if explicit:
+        return Path(explicit)
+    data_dir = os.getenv("DATA_DIR", "").strip()
+    if data_dir:
+        return Path(data_dir) / "uploads"
+    return Path(__file__).resolve().parent.parent.parent / "data" / "uploads"
+
+
+UPLOAD_DIR = _default_upload_dir()
+MAX_PDF_PAGES = 150
 
 
 def extract_from_pdf(file_input: Union[bytes, io.BytesIO, str, Path]) -> str:
@@ -37,13 +53,16 @@ def extract_from_pdf(file_input: Union[bytes, io.BytesIO, str, Path]) -> str:
     extracted_pages = []
     try:
         with pdfplumber.open(fp) as pdf:
+            if len(pdf.pages) > MAX_PDF_PAGES:
+                raise ValueError(f"PDF exceeds maximum allowed page count ({MAX_PDF_PAGES} pages).")
             for page in pdf.pages:
-                page_content = []
+                table_entries = []
 
-                # 1. Extract tables if present
+                # 1. Extract tables with vertical bounds so they stay inline with surrounding headings
                 try:
-                    tables = page.extract_tables() or []
-                    for tbl in tables:
+                    found_tables = page.find_tables() or []
+                    for ft in found_tables:
+                        tbl = ft.extract()
                         if not tbl:
                             continue
                         tbl_lines = []
@@ -56,20 +75,69 @@ def extract_from_pdf(file_input: Union[bytes, io.BytesIO, str, Path]) -> str:
                                 cols = len(tbl[0])
                                 divider = "| " + " | ".join(["---"] * cols) + " |"
                                 tbl_lines.insert(1, divider)
-                            page_content.append("\n".join(tbl_lines))
+                            table_entries.append((float(ft.bbox[1]), float(ft.bbox[3]), "\n".join(tbl_lines)))
                 except Exception:
                     pass
 
-                # 2. Extract page layout text
-                try:
-                    text = page.extract_text(layout=False) or ""
-                    if text.strip():
-                        page_content.append(text.strip())
-                except Exception:
-                    pass
+                # 2. Interleave cropped text bands around tables in reading order
+                page_content = []
+                if table_entries:
+                    table_entries.sort(key=lambda item: item[0])
+                    cursor_y = 0.0
+                    p_width = float(page.width)
+                    p_height = float(page.height)
+                    for y0, y1, md_tbl in table_entries:
+                        band_top = max(0.0, cursor_y)
+                        band_bot = min(p_height, max(band_top, y0))
+                        if band_bot - band_top > 1.0:
+                            try:
+                                seg = page.crop((0, band_top, p_width, band_bot)).extract_text(layout=False) or ""
+                                if seg.strip():
+                                    page_content.append(seg.strip())
+                            except Exception:
+                                pass
+                        page_content.append(md_tbl)
+                        cursor_y = max(cursor_y, y1)
+                    if p_height - cursor_y > 1.0:
+                        try:
+                            tail = page.crop((0, cursor_y, p_width, p_height)).extract_text(layout=False) or ""
+                            if tail.strip():
+                                page_content.append(tail.strip())
+                        except Exception:
+                            pass
+                else:
+                    try:
+                        text = page.extract_text(layout=False) or ""
+                        if text.strip():
+                            # Font-size heading promotion when no explicit numbered/markdown headings exist
+                            chars = page.chars or []
+                            sizes = sorted(float(ch.get("size", 0)) for ch in chars if ch.get("size"))
+                            if sizes and not HEADING_PATTERN.search(text):
+                                med = sizes[len(sizes) // 2]
+                                by_line: Dict[int, List[Any]] = {}
+                                for ch in chars:
+                                    yk = round(float(ch.get("top", 0)) / 3)
+                                    by_line.setdefault(yk, []).append(ch)
+                                promoted_lines = []
+                                for yk in sorted(by_line):
+                                    row_chars = sorted(by_line[yk], key=lambda c: float(c.get("x0", 0)))
+                                    line_txt = "".join(c.get("text", "") for c in row_chars).strip()
+                                    if not line_txt:
+                                        continue
+                                    avg_sz = sum(float(c.get("size", med)) for c in row_chars) / len(row_chars)
+                                    if avg_sz >= med + 1.5 and 3 <= len(line_txt) <= 85:
+                                        promoted_lines.append(f"## {line_txt}")
+                                    else:
+                                        promoted_lines.append(line_txt)
+                                text = "\n".join(promoted_lines) or text
+                            page_content.append(text.strip())
+                    except Exception:
+                        pass
 
                 if page_content:
                     extracted_pages.append("\n\n".join(page_content))
+    except ValueError:
+        raise
     except Exception as exc:
         raise ValueError(f"Corrupted or invalid PDF file: {exc}") from exc
 
@@ -106,20 +174,53 @@ def extract_from_docx(file_input: Union[bytes, io.BytesIO, str, Path]) -> str:
             file_input.seek(0)
         zip_fp = file_input
 
-    # 2. Attempt python-docx if installed
+    # 1b. Pre-flight ZIP-bomb & structure check BEFORE python-docx parses the archive.
+    if hasattr(zip_fp, "seek"):
+        zip_fp.seek(0)
+    try:
+        with zipfile.ZipFile(zip_fp) as zf_check:
+            if "word/document.xml" not in zf_check.namelist():
+                raise ValueError("Corrupted or invalid DOCX archive")
+            xml_info = zf_check.getinfo("word/document.xml")
+            if xml_info.file_size > 25 * 1024 * 1024:
+                raise ValueError("DOCX content exceeds maximum allowed uncompressed size (25 MB)")
+            total_uncompressed = sum(info.file_size for info in zf_check.infolist())
+            if total_uncompressed > 50 * 1024 * 1024:
+                raise ValueError("DOCX archive exceeds maximum allowed total uncompressed size (50 MB)")
+            raw_xml = zf_check.read("word/document.xml")
+            if b"<!DOCTYPE" in raw_xml[:8192].upper() or b"<!ENTITY" in raw_xml.upper():
+                raise ValueError("Unsafe XML DTD/entity declaration rejected in DOCX archive")
+    except ValueError:
+        if close_after:
+            try:
+                zip_fp.close()
+            except Exception:
+                pass
+        raise
+    except Exception as exc:
+        if close_after:
+            try:
+                zip_fp.close()
+            except Exception:
+                pass
+        raise ValueError("Corrupted or invalid DOCX archive") from exc
+
+    # 2. Attempt python-docx if installed (iterate body children in document order)
     try:
         import docx
+        from docx.table import Table
+        from docx.text.paragraph import Paragraph
         if hasattr(zip_fp, "seek"):
             zip_fp.seek(0)
         doc = docx.Document(zip_fp)
         paragraphs = []
-        for p in doc.paragraphs:
-            t = p.text.strip()
-            if t:
-                # Resolved style name (python-docx falls back to "Normal" when the
-                # referenced style ID is not defined in styles.xml) plus the raw
-                # w:pStyle ID from the XML, so documents with missing/partial style
-                # parts still have their headings recognised.
+        for child in doc.element.body.iterchildren():
+            local_tag = child.tag.split("}")[-1]
+            if local_tag == "p":
+                p = Paragraph(child, doc)
+                t = p.text.strip()
+                if not t:
+                    continue
                 style_name = ""
                 try:
                     if p.style is not None and p.style.name:
@@ -137,11 +238,18 @@ def extract_from_docx(file_input: Union[bytes, io.BytesIO, str, Path]) -> str:
                     paragraphs.append(f"## {t}")
                 else:
                     paragraphs.append(t)
-        for tbl in doc.tables:
-            for row in tbl.rows:
-                cells = [c.text.strip() for c in row.cells]
-                if any(cells):
-                    paragraphs.append("| " + " | ".join(cells) + " |")
+            elif local_tag == "tbl":
+                tbl = Table(child, doc)
+                tbl_lines = []
+                for row in tbl.rows:
+                    cells = [c.text.strip() for c in row.cells]
+                    if any(cells):
+                        tbl_lines.append("| " + " | ".join(cells) + " |")
+                if tbl_lines:
+                    if len(tbl_lines) > 1 and tbl.rows:
+                        cols = len(tbl.rows[0].cells)
+                        tbl_lines.insert(1, "| " + " | ".join(["---"] * cols) + " |")
+                    paragraphs.append("\n".join(tbl_lines))
         if paragraphs:
             if close_after:
                 try:
@@ -161,7 +269,15 @@ def extract_from_docx(file_input: Union[bytes, io.BytesIO, str, Path]) -> str:
         with zipfile.ZipFile(zip_fp) as zf:
             if "word/document.xml" not in zf.namelist():
                 raise ValueError("Corrupted or invalid DOCX archive")
+            # ZIP-bomb safeguard: reject archives whose uncompressed document.xml exceeds 25 MB.
+            xml_info = zf.getinfo("word/document.xml")
+            if xml_info.file_size > 25 * 1024 * 1024:
+                raise ValueError("DOCX content exceeds maximum allowed uncompressed size (25 MB)")
             xml_data = zf.read("word/document.xml")
+            # Reject DTD/ENTITY declarations to block XXE / billion-laughs XML bombs
+            upper_head = xml_data[:8192].upper()
+            if b"<!DOCTYPE" in upper_head or b"<!ENTITY" in upper_head or b"<!ENTITY" in xml_data.upper():
+                raise ValueError("Unsafe XML DTD/entity declaration rejected in DOCX archive")
             root = ET.fromstring(xml_data)
             body = root.find("w:body", DOCX_NS)
             if body is None:
@@ -214,7 +330,7 @@ HEADING_PATTERN = re.compile(
     r"^(?:"
     r"#{1,6}\s+(?P<h_md>.+)|"
     r"(?:Section|Part|Module|Requirement|Clause)\s+(?P<h_sec>\d+(?:\.\d+)*[:.\-\s]+.+)|"
-    r"(?P<h_num>\d+(?:\.\d+)*\.\s+[A-Z].+)|"
+    r"(?P<h_num>\d+(?:\.\d+)+\.?\s+[A-Z].+|\d+\.\s+[A-Z].+)|"
     r"(?:Question|Q)\s*(?P<h_q>\d+[:.\-\s]+.+)"
     r")$",
     re.IGNORECASE | re.MULTILINE,

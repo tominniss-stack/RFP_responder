@@ -6,7 +6,7 @@ export default defineConfig({
   server: {
     port: parseInt(process.env.VITE_PORT || '3010', 10),
     strictPort: true,
-    host: '0.0.0.0',
+    host: '127.0.0.1', // the dev API has no login, so never expose it to the network
     proxy: {
       '/api': {
         target: `http://127.0.0.1:${process.env.VITE_BACKEND_PORT || '4010'}`,

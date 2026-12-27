@@ -314,7 +314,7 @@ class TestAPIStressAndMalformedPayloads(unittest.TestCase):
         self.assertEqual(res.status_code, 200)
         data = res.json()
         self.assertEqual(data["id"], 1)
-        self.assertEqual(data["classification_model"], "gemini-2.5-flash")
+        self.assertEqual(data["classification_model"], "gemini-3.1-flash-lite-preview")
 
     def test_settings_put_unknown_fields_safely_ignored(self):
         """Verify unrecognized fields do not cause SQL error or injection."""

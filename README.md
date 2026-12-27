@@ -39,7 +39,7 @@ Full detail in [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md). Test strategy in 
 
 ## Quick start
 
-**Prerequisites:** Python 3.10+, Node 18+.
+**Prerequisites:** Python 3.11+, Node 18+.
 
 ```bash
 git clone https://github.com/tominniss-stack/RFP_responder.git
@@ -63,6 +63,8 @@ MOCK_LLM=1 ./start.sh      # force the deterministic mock engine regardless of A
 ```bash
 docker compose up --build   # frontend on :3010, backend on :4010, MOCK_LLM=1
 ```
+
+For production installs — **single-container Docker**, **Render**, **Railway**, **Fly.io**, **Vercel/Netlify split frontend**, **Linux `systemd`**, **Kubernetes**, **Supabase migration blueprint**, preflight checks, and WAL-safe backups — see [`docs/DEPLOYMENT.md`](docs/DEPLOYMENT.md).
 
 ## Configuration
 

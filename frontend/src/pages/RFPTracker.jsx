@@ -1,11 +1,18 @@
 import React, { useState, useEffect } from 'react';
-import { Plus, Search, ArrowUpRight, FileText } from 'lucide-react';
+import { Plus, Search, ArrowUpRight, FileText, Download } from 'lucide-react';
 import { api } from '../services/api';
 import { StatusBadge, OpenQuestionBadge, DeadlineBadge, BudgetTypeBadge, formatGBP } from '../components/Badge';
 
 const OUTCOME_STATUSES = ['won', 'lost', 'no decision'];
+const STAGE_WEIGHT = { draft: 0.25, submitted: 0.5, won: 1, lost: 0, 'no decision': 0 };
 
-export default function RFPTracker({ onSelectRFP, onNewRFP }) {
+function csvSafeCell(val) {
+  const s = String(val ?? '');
+  const escaped = /^[=+\-@\t\r]/.test(s) ? `'${s}` : s;
+  return `"${escaped.replace(/"/g, '""')}"`;
+}
+
+export default function RFPTracker({ onSelectRFP, onNewRFP, trialMode = false, onOpenSetup, onDismissTrial }) {
   const [rfps, setRfps] = useState([]);
   const [services, setServices] = useState([]);
   const [loading, setLoading] = useState(true);
@@ -16,6 +23,7 @@ export default function RFPTracker({ onSelectRFP, onNewRFP }) {
   const [valueFilter, setValueFilter] = useState('all');
   const [statusFilter, setStatusFilter] = useState('all');
   const [outcomeFilter, setOutcomeFilter] = useState('all');
+  const [sortBy, setSortBy] = useState('newest');
 
   useEffect(() => {
     loadData();
@@ -62,48 +70,122 @@ export default function RFPTracker({ onSelectRFP, onNewRFP }) {
     else if (outcomeFilter !== 'all') matchesOutcome = status === outcomeFilter;
 
     return matchesSearch && matchesService && matchesValue && matchesStatus && matchesOutcome;
+  }).sort((a, b) => {
+    if (sortBy === 'deadline') {
+      const da = a.deadline ? new Date(a.deadline).getTime() : Number.MAX_SAFE_INTEGER;
+      const db = b.deadline ? new Date(b.deadline).getTime() : Number.MAX_SAFE_INTEGER;
+      return da - db;
+    }
+    if (sortBy === 'value') return (Number(b.value) || 0) - (Number(a.value) || 0);
+    if (sortBy === 'client') return (a.client_name || '').localeCompare(b.client_name || '');
+    return (Number(b.id) || 0) - (Number(a.id) || 0);
   });
 
-  const wonCount = rfps.filter((r) => r.status === 'won').length;
+  function exportPipelineCSV() {
+    const header = ['Client', 'Owner', 'Services', 'Status', 'Estimated Value (GBP)', 'Deadline', 'Open Gaps', 'HubSpot Deal ID'];
+    const rows = filteredRFPs.map((r) => [
+      r.client_name,
+      r.bid_owner || '',
+      Array.isArray(r.services) ? r.services.map((s) => (typeof s === 'object' ? s.name : s)).join('; ') : '',
+      r.status || 'draft',
+      r.value != null ? Number(r.value).toFixed(2) : '',
+      r.deadline || '',
+      r.open_questions_count || 0,
+      r.hubspot_deal_id || '',
+    ]);
+    const csv = [header, ...rows].map((row) => row.map(csvSafeCell).join(',')).join('\n');
+    const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `rfp-pipeline-${new Date().toISOString().slice(0, 10)}.csv`;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    URL.revokeObjectURL(url);
+  }
+
+  const activeRFPs = rfps.filter((r) => !OUTCOME_STATUSES.includes((r.status || '').toLowerCase()));
+  const activeValue = activeRFPs.reduce((acc, r) => acc + (Number(r.value) || 0), 0);
+  const weightedValue = activeRFPs.reduce((acc, r) => acc + (Number(r.value) || 0) * (STAGE_WEIGHT[(r.status || 'draft').toLowerCase()] ?? 0.25), 0);
+  const wonRFPs = rfps.filter((r) => r.status === 'won');
+  const wonValue = wonRFPs.reduce((acc, r) => acc + (Number(r.value) || 0), 0);
+  const wonCount = wonRFPs.length;
   const decided = rfps.filter((r) => r.status === 'won' || r.status === 'lost').length;
   const winRate = decided ? Math.round((wonCount / decided) * 100) : null;
+  const overdueCount = activeRFPs.filter((r) => r.deadline && new Date(r.deadline).getTime() < Date.now() - 86400000).length;
+  const totalOpenGaps = rfps.reduce((acc, r) => acc + (r.open_questions_count || 0), 0);
 
   return (
     <div className="max-w-7xl mx-auto py-8 px-4 sm:px-6 lg:px-8">
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 mb-8">
+      <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-4 mb-6">
         <div>
           <h1 className="text-2xl sm:text-3xl font-bold text-ink tracking-tight">RFP Tracker</h1>
           <p className="mt-1 text-sm text-ink-muted">Monitor, draft and track responses from document intake through to export.</p>
         </div>
-        <button type="button" onClick={onNewRFP} className="btn-primary self-start sm:self-auto">
-          <Plus className="w-4 h-4" aria-hidden="true" />
-          <span>New RFP response</span>
-        </button>
+        <div className="flex flex-wrap items-center gap-2 self-start sm:self-auto">
+          <button type="button" onClick={exportPipelineCSV} disabled={filteredRFPs.length === 0} className="btn-secondary text-xs">
+            <Download className="w-3.5 h-3.5" aria-hidden="true" />
+            <span>Export CSV</span>
+          </button>
+          <button type="button" onClick={onNewRFP} className="btn-primary">
+            <Plus className="w-4 h-4" aria-hidden="true" />
+            <span>New RFP response</span>
+          </button>
+        </div>
       </div>
 
-      <ul className="grid grid-cols-2 sm:grid-cols-4 gap-4 mb-8 list-none p-0 m-0" aria-label="Pipeline summary">
-        <li className="card p-4">
-          <p className="field-label mb-0">Total proposals</p>
-          <p className="text-2xl font-bold text-ink mt-1">{rfps.length}</p>
+      {trialMode && (
+        <aside aria-label="Trial workspace" className="mb-6 border-l-2 border-accent pl-4 py-2 flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-sm">
+          <div>
+            <p className="font-semibold text-ink">Trial workspace active — loaded with sample proposals and pricing</p>
+            <p className="text-xs text-ink-muted mt-0.5">Configure your company brand, logo, colours, and LLM provider when you are ready to switch to live work.</p>
+          </div>
+          <div className="flex items-center gap-3 flex-shrink-0">
+            {onOpenSetup && (
+              <button type="button" onClick={onOpenSetup} className="text-xs font-semibold text-accent underline underline-offset-2 hover:text-accent-hover">
+                Open branding &amp; setup
+              </button>
+            )}
+            {onDismissTrial && (
+              <button type="button" onClick={onDismissTrial} className="text-xs text-ink-muted hover:text-ink">
+                Dismiss
+              </button>
+            )}
+          </div>
+        </aside>
+      )}
+
+      <ul
+        className="grid grid-cols-2 sm:grid-cols-4 border-y border-border sm:divide-x divide-border mb-6 list-none p-0 m-0"
+        aria-label="Pipeline summary"
+      >
+        <li className="py-4 pr-4 sm:px-4 sm:first:pl-0 border-b sm:border-b-0 border-border">
+          <p className="field-label mb-0">Active pipeline</p>
+          <p className="text-2xl font-bold text-ink mt-1 font-mono tabular-nums">{formatGBP(activeValue)}</p>
+          <p className="text-xs text-ink-muted mt-0.5 font-mono">{activeRFPs.length} open bid{activeRFPs.length === 1 ? '' : 's'}</p>
         </li>
-        <li className="card p-4">
-          <p className="field-label mb-0">In progress</p>
-          <p className="text-2xl font-bold text-ink mt-1">{rfps.filter((r) => r.status === 'draft' || r.status === 'pending').length}</p>
+        <li className="py-4 pl-4 sm:px-4 border-b border-l sm:border-b-0 sm:border-l-0 border-border">
+          <p className="field-label mb-0">Weighted value</p>
+          <p className="text-2xl font-bold text-ink mt-1 font-mono tabular-nums">{formatGBP(weightedValue)}</p>
+          <p className="text-xs text-ink-muted mt-0.5 font-mono">25% draft · 50% submitted</p>
         </li>
-        <li className="card p-4">
-          <p className="field-label mb-0">Won{winRate !== null ? ` · ${winRate}% win rate` : ''}</p>
-          <p className="text-2xl font-bold text-success mt-1">{wonCount}</p>
+        <li className="py-4 pr-4 sm:px-4">
+          <p className="field-label mb-0">Won revenue{winRate !== null ? ` · ${winRate}%` : ''}</p>
+          <p className="text-2xl font-bold text-success mt-1 font-mono tabular-nums">{formatGBP(wonValue)}</p>
+          <p className="text-xs text-ink-muted mt-0.5 font-mono">{wonCount} won of {decided} decided</p>
         </li>
-        <li className="card p-4">
-          <p className="field-label mb-0">Open gaps</p>
-          <p className={`text-2xl font-bold mt-1 ${rfps.some((r) => r.open_questions_count > 0) ? 'text-warning' : 'text-ink'}`}>
-            {rfps.reduce((acc, r) => acc + (r.open_questions_count || 0), 0)}
+        <li className="py-4 pl-4 sm:px-4 sm:last:pr-0 border-l sm:border-l-0 border-border">
+          <p className="field-label mb-0">Attention needed</p>
+          <p className={`text-2xl font-bold mt-1 font-mono tabular-nums ${totalOpenGaps > 0 || overdueCount > 0 ? 'text-warning' : 'text-ink'}`}>
+            {totalOpenGaps}
           </p>
+          <p className="text-xs text-ink-muted mt-0.5 font-mono">open gaps · {overdueCount} overdue</p>
         </li>
       </ul>
 
-      <div className="card mb-6 p-4">
-        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3">
+      <div className="mb-6 pb-4 border-b border-border">
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-6 gap-3">
           <div className="relative">
             <label htmlFor="tracker-search" className="sr-only">
               Search by client name
@@ -153,7 +235,6 @@ export default function RFPTracker({ onSelectRFP, onNewRFP }) {
             <select id="tracker-status" value={statusFilter} onChange={(e) => setStatusFilter(e.target.value)} className="input-field">
               <option value="all">All statuses</option>
               <option value="draft">Draft</option>
-              <option value="pending">Pending</option>
               <option value="submitted">Submitted</option>
               <option value="won">Won</option>
               <option value="lost">Lost</option>
@@ -173,6 +254,18 @@ export default function RFPTracker({ onSelectRFP, onNewRFP }) {
               <option value="no decision">No decision</option>
             </select>
           </div>
+
+          <div>
+            <label htmlFor="tracker-sort" className="sr-only">
+              Sort proposals
+            </label>
+            <select id="tracker-sort" value={sortBy} onChange={(e) => setSortBy(e.target.value)} className="input-field">
+              <option value="newest">Newest first</option>
+              <option value="deadline">Soonest deadline</option>
+              <option value="value">Highest value</option>
+              <option value="client">Client A–Z</option>
+            </select>
+          </div>
         </div>
       </div>
 
@@ -182,31 +275,32 @@ export default function RFPTracker({ onSelectRFP, onNewRFP }) {
         </div>
       )}
 
-      <div className="card p-0 overflow-hidden">
-        <div className="overflow-x-auto">
+      <div className="bg-surface border border-border overflow-hidden" style={{ borderRadius: 'var(--radius-card)' }}>
+        {/* Desktop table */}
+        <div className="hidden md:block overflow-x-auto">
           <table className="w-full text-left text-sm">
             <caption className="sr-only">RFP responses</caption>
-            <thead className="bg-surface-raised border-b border-border text-xs font-bold text-ink-muted uppercase tracking-wider">
+            <thead className="border-b border-border text-xs font-semibold text-ink-muted uppercase tracking-wider">
               <tr>
-                <th scope="col" className="px-5 py-3.5">
+                <th scope="col" className="px-5 py-3">
                   Client & scope
                 </th>
-                <th scope="col" className="px-4 py-3.5">
+                <th scope="col" className="px-4 py-3">
                   Services
                 </th>
-                <th scope="col" className="px-4 py-3.5">
+                <th scope="col" className="px-4 py-3">
                   Budget
                 </th>
-                <th scope="col" className="px-4 py-3.5">
+                <th scope="col" className="px-4 py-3">
                   Deadline
                 </th>
-                <th scope="col" className="px-4 py-3.5">
+                <th scope="col" className="px-4 py-3">
                   Status
                 </th>
-                <th scope="col" className="px-4 py-3.5 text-center">
+                <th scope="col" className="px-4 py-3 text-left">
                   Gaps
                 </th>
-                <th scope="col" className="px-5 py-3.5 text-right">
+                <th scope="col" className="px-5 py-3 text-right">
                   <span className="sr-only">Actions</span>
                 </th>
               </tr>
@@ -221,15 +315,15 @@ export default function RFPTracker({ onSelectRFP, onNewRFP }) {
               ) : filteredRFPs.length === 0 ? (
                 <tr>
                   <td colSpan={7} className="px-6 py-12 text-center text-ink-muted">
-                    <FileText className="w-8 h-8 mx-auto mb-2" aria-hidden="true" />
+                    <FileText className="w-7 h-7 mx-auto mb-2" aria-hidden="true" />
                     <p className="font-semibold text-ink">No RFPs found</p>
                     <p className="text-xs mt-1">Create a new RFP response or adjust your filters.</p>
                   </td>
                 </tr>
               ) : (
                 filteredRFPs.map((rfp) => (
-                  <tr key={rfp.id} className="hover:bg-surface-raised/60 transition-colors">
-                    <td className="px-5 py-4">
+                  <tr key={rfp.id} className="hover:bg-surface-raised/40 transition-colors">
+                    <td className="px-5 py-3.5">
                       <a
                         href={`#/rfp/${rfp.id}`}
                         onClick={(e) => {
@@ -242,48 +336,41 @@ export default function RFPTracker({ onSelectRFP, onNewRFP }) {
                       </a>
                       <span className="text-xs text-ink-muted">
                         {rfp.sections_count || 0} section{(rfp.sections_count || 0) === 1 ? '' : 's'}
+                        {rfp.bid_owner ? ` · ${rfp.bid_owner}` : ''}
                       </span>
                     </td>
 
-                    <td className="px-4 py-4">
-                      <div className="flex flex-wrap gap-1 max-w-xs">
-                        {Array.isArray(rfp.services) && rfp.services.length > 0 ? (
-                          rfp.services.map((svc, idx) => (
-                            <span key={idx} className="chip chip-neutral">
-                              {typeof svc === 'object' ? svc.name : svc}
-                            </span>
-                          ))
-                        ) : (
-                          <span className="text-xs text-ink-muted">—</span>
-                        )}
-                      </div>
+                    <td className="px-4 py-3.5 max-w-xs">
+                      <span className="text-xs text-ink-muted">
+                        {Array.isArray(rfp.services) && rfp.services.length > 0
+                          ? rfp.services.map((svc) => (typeof svc === 'object' ? svc.name : svc)).join(', ')
+                          : '—'}
+                      </span>
                     </td>
 
-                    <td className="px-4 py-4">
-                      <div className="flex flex-col items-start gap-1">
-                        <span className="font-mono text-sm font-semibold text-ink">{rfp.budget_type === 'unknown' ? 'TBD' : formatGBP(rfp.value)}</span>
+                    <td className="px-4 py-3.5">
+                      <div className="flex flex-col items-start gap-0.5">
+                        <span className="font-mono text-sm font-medium text-ink tabular-nums">{rfp.budget_type === 'unknown' ? 'TBD' : formatGBP(rfp.value)}</span>
                         {rfp.budget_type && rfp.budget_type !== 'fixed' && <BudgetTypeBadge type={rfp.budget_type} notes={rfp.budget_notes} />}
                       </div>
                     </td>
 
-                    <td className="px-4 py-4">
-                      <DeadlineBadge deadline={rfp.deadline || rfp.date_submitted} />
+                    <td className="px-4 py-3.5">
+                      <DeadlineBadge deadline={rfp.deadline || rfp.date_submitted} settled={OUTCOME_STATUSES.includes((rfp.status || '').toLowerCase())} />
                     </td>
 
-                    <td className="px-4 py-4">
+                    <td className="px-4 py-3.5">
                       <StatusBadge status={rfp.status} />
                     </td>
 
-                    <td className="px-4 py-4 text-center">
-                      <div className="flex justify-center">
-                        <OpenQuestionBadge count={rfp.open_questions_count || 0} />
-                      </div>
+                    <td className="px-4 py-3.5">
+                      <OpenQuestionBadge count={rfp.open_questions_count || 0} />
                     </td>
 
-                    <td className="px-5 py-4 text-right">
-                      <button type="button" onClick={() => onSelectRFP?.(rfp.id)} className="btn-secondary text-xs px-3 py-1" aria-label={`Open ${rfp.client_name}`}>
+                    <td className="px-5 py-3.5 text-right">
+                      <button type="button" onClick={() => onSelectRFP?.(rfp.id)} className="inline-flex items-center gap-1 text-xs font-semibold text-ink-muted hover:text-accent transition-colors" aria-label={`Open ${rfp.client_name}`}>
                         <span>Open</span>
-                        <ArrowUpRight className="w-3 h-3" aria-hidden="true" />
+                        <ArrowUpRight className="w-3.5 h-3.5" aria-hidden="true" />
                       </button>
                     </td>
                   </tr>
@@ -291,6 +378,57 @@ export default function RFPTracker({ onSelectRFP, onNewRFP }) {
               )}
             </tbody>
           </table>
+        </div>
+
+        {/* Mobile stacked list */}
+        <div className="md:hidden divide-y divide-border">
+          {loading ? (
+            <p className="px-4 py-8 text-center text-sm text-ink-muted" role="status">
+              Loading RFPs…
+            </p>
+          ) : filteredRFPs.length === 0 ? (
+            <div className="px-4 py-10 text-center text-ink-muted">
+              <FileText className="w-7 h-7 mx-auto mb-2" aria-hidden="true" />
+              <p className="font-semibold text-ink text-sm">No RFPs found</p>
+              <p className="text-xs mt-1">Create a new RFP response or adjust your filters.</p>
+            </div>
+          ) : (
+            filteredRFPs.map((rfp) => (
+              <div key={rfp.id} className="p-4 space-y-2">
+                <div className="flex items-start justify-between gap-3">
+                  <a
+                    href={`#/rfp/${rfp.id}`}
+                    onClick={(e) => {
+                      e.preventDefault();
+                      onSelectRFP?.(rfp.id);
+                    }}
+                    className="font-semibold text-sm text-ink hover:text-accent"
+                  >
+                    {rfp.client_name}
+                  </a>
+                  <span className="font-mono text-sm font-medium text-ink tabular-nums flex-shrink-0">
+                    {rfp.budget_type === 'unknown' ? 'TBD' : formatGBP(rfp.value)}
+                  </span>
+                </div>
+                {Array.isArray(rfp.services) && rfp.services.length > 0 && (
+                  <p className="text-xs text-ink-muted">
+                    {rfp.services.map((svc) => (typeof svc === 'object' ? svc.name : svc)).join(', ')}
+                  </p>
+                )}
+                <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
+                  <div className="flex flex-wrap items-center gap-3">
+                    <StatusBadge status={rfp.status} />
+                    <OpenQuestionBadge count={rfp.open_questions_count || 0} />
+                    <DeadlineBadge deadline={rfp.deadline} settled={OUTCOME_STATUSES.includes((rfp.status || '').toLowerCase())} />
+                  </div>
+                  <button type="button" onClick={() => onSelectRFP?.(rfp.id)} className="inline-flex items-center gap-1 text-xs font-semibold text-accent">
+                    <span>Open</span>
+                    <ArrowUpRight className="w-3.5 h-3.5" aria-hidden="true" />
+                  </button>
+                </div>
+              </div>
+            ))
+          )}
         </div>
       </div>
     </div>

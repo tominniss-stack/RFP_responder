@@ -185,7 +185,16 @@ class PurePythonVectorStore:
 class ChromaVectorStoreWrapper:
     """Wrapper around ChromaDB with pure-Python fallback for dual-engine resilience."""
 
-    def __init__(self, persist_dir: str = "backend/data/chromadb"):
+    def __init__(self, persist_dir: Optional[str] = None):
+        if persist_dir is None:
+            explicit = os.getenv("CHROMA_PERSIST_DIR", "").strip()
+            data_dir = os.getenv("DATA_DIR", "").strip()
+            if explicit:
+                persist_dir = explicit
+            elif data_dir:
+                persist_dir = os.path.join(data_dir, "chromadb")
+            else:
+                persist_dir = "backend/data/chromadb"
         self.persist_dir = persist_dir
         self.fallback = PurePythonVectorStore()
         self.chroma_client = None
@@ -412,11 +421,25 @@ def get_vector_store() -> ChromaVectorStoreWrapper:
 
 
 def sync_vector_store_from_db(conn: sqlite3.Connection) -> None:
-    """Populate vector store with all current records in SQLite kb_documents."""
+    """Populate vector store with all learning-eligible records in SQLite kb_documents.
+
+    Documents flagged `exclude_from_learning = 1` are intentionally omitted so they
+    cannot influence RAG retrieval, won-weighted TOV learning, or ranking benchmarks.
+    """
     vs = get_vector_store()
     vs.reset()
 
-    cur = conn.execute("SELECT id, type, title, content, outcome FROM kb_documents ORDER BY id ASC;")
+    from app.models import KB_SOURCE_NOT_NDA_LOCKED_SQL
+
+    cur = conn.execute(
+        f"""
+        SELECT id, type, title, content, outcome
+        FROM kb_documents
+        WHERE COALESCE(exclude_from_learning, 0) = 0
+          AND {KB_SOURCE_NOT_NDA_LOCKED_SQL}
+        ORDER BY id ASC;
+        """
+    )
     docs = cur.fetchall()
 
     for doc in docs:
@@ -433,12 +456,30 @@ def sync_vector_store_from_db(conn: sqlite3.Connection) -> None:
         )
 
 
+def kb_document_is_prompt_eligible(conn: sqlite3.Connection, doc_id: Any) -> bool:
+    """Whether a KB document may be indexed for RAG or sent to a model in a prompt."""
+    from app.models import KB_SOURCE_NOT_NDA_LOCKED_SQL
+
+    if not str(doc_id).isdigit():
+        return False
+    row = conn.execute(
+        f"SELECT 1 FROM kb_documents WHERE id = ? AND COALESCE(exclude_from_learning, 0) = 0 AND {KB_SOURCE_NOT_NDA_LOCKED_SQL};",
+        (int(doc_id),),
+    ).fetchone()
+    return row is not None
+
+
 def retrieve_boilerplate(conn: sqlite3.Connection) -> Optional[Dict[str, Any]]:
     """Retrieve canonical company boilerplate document (F16).
     
     Looks for kb_documents with type='boilerplate'.
     """
-    cur = conn.execute("SELECT * FROM kb_documents WHERE type = 'boilerplate' ORDER BY id ASC LIMIT 1;")
+    from app.models import KB_SOURCE_NOT_NDA_LOCKED_SQL
+
+    cur = conn.execute(
+        "SELECT * FROM kb_documents WHERE type = 'boilerplate' AND COALESCE(exclude_from_learning, 0) = 0 "
+        f"AND {KB_SOURCE_NOT_NDA_LOCKED_SQL} ORDER BY id ASC LIMIT 1;"
+    )
     row = cur.fetchone()
     if row:
         return dict(row)

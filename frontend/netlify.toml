@@ -1,0 +1,27 @@
+# Netlify config for deploying the Vite frontend separately from the Python API container.
+# Set VITE_API_BASE_URL (or uncomment the /api/* proxy redirect below) in Netlify site settings.
+[build]
+  command = "npm run build"
+  publish = "dist"
+
+[[headers]]
+  for = "/*"
+  [headers.values]
+    X-Content-Type-Options = "nosniff"
+    X-Frame-Options = "DENY"
+    Referrer-Policy = "strict-origin-when-cross-origin"
+    Permissions-Policy = "camera=(), microphone=(), geolocation=()"
+    Strict-Transport-Security = "max-age=31536000; includeSubDomains"
+    Content-Security-Policy = "default-src 'self'; img-src 'self' data: blob:; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; script-src 'self'; font-src 'self' data: https://fonts.gstatic.com; connect-src 'self' https:; frame-ancestors 'none'; base-uri 'self'"
+
+# Optional same-origin API proxy (recommended so session cookies remain first-party):
+# [[redirects]]
+#   from = "/api/*"
+#   to = "https://your-api.fly.dev/api/:splat"
+#   status = 200
+#   force = true
+
+[[redirects]]
+  from = "/*"
+  to = "/index.html"
+  status = 200

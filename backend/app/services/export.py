@@ -55,20 +55,41 @@ def _parse_markdown_body(
     for line in lines:
         stripped = line.rstrip()
 
-        # --- Heading detection (## / ###) ---
+        # --- Heading detection (# / ## / ### / ####) ---
         heading_style: Optional[str] = None
-        if stripped.startswith("### "):
+        if stripped.startswith("#### "):
+            heading_style = "HEADING_4"
+            stripped = stripped[5:]
+        elif stripped.startswith("### "):
             heading_style = "HEADING_3"
             stripped = stripped[4:]
         elif stripped.startswith("## "):
             heading_style = "HEADING_2"
             stripped = stripped[3:]
+        elif stripped.startswith("# "):
+            heading_style = "HEADING_1"
+            stripped = stripped[2:]
 
-        # --- Bullet detection (- item / * item but not **bold**) ---
+        # --- Blockquote cleanup (> text) ---
+        if stripped.startswith("> "):
+            stripped = stripped[2:]
+
+        # --- Markdown table row flattening (| a | b | -> a  |  b) ---
+        if stripped.startswith("|") and stripped.endswith("|"):
+            cells = [c.strip() for c in stripped.strip("|").split("|")]
+            if all(_re.fullmatch(r":?-+:?", c) for c in cells if c):
+                continue
+            stripped = "  |  ".join(cells)
+
+        # --- Bullet / numbered list detection ---
         is_bullet = False
+        is_numbered = False
         if _re.match(r"^[-*]\s+", stripped) and not stripped.startswith("**"):
             is_bullet = True
             stripped = _re.sub(r"^[-*]\s+", "", stripped)
+        elif _re.match(r"^\d+\.\s+", stripped):
+            is_numbered = True
+            stripped = _re.sub(r"^\d+\.\s+", "", stripped)
 
         # --- Inline formatting: extract bold/italic spans ---
         # We process the line character by character tracking formatting
@@ -95,6 +116,13 @@ def _parse_markdown_body(
                 "createParagraphBullets": {
                     "range": {"startIndex": line_start, "endIndex": line_end},
                     "bulletPreset": "BULLET_DISC_CIRCLE_SQUARE",
+                }
+            })
+        elif is_numbered:
+            para_styles.append({
+                "createParagraphBullets": {
+                    "range": {"startIndex": line_start, "endIndex": line_end},
+                    "bulletPreset": "NUMBERED_DECIMAL_ALPHA_ROMAN",
                 }
             })
 
@@ -190,6 +218,8 @@ def build_export_payload(
     sections: List[sqlite3.Row],
     open_questions: List[sqlite3.Row],
     services_names: List[str],
+    agency_name: str = "",
+    include_internal_value: bool = True,
 ) -> Tuple[Dict[str, Any], str, str]:
     """Build complete Google Docs v1 batchUpdate and Drive v3 comments payload.
 
@@ -222,12 +252,16 @@ def build_export_payload(
     })
     current_idx += len(title_text)
 
-    # 2. Metadata / Subtitle Block
+    # 2. Metadata / Subtitle Block (omit internal Est. Value in client-facing exports)
     val_raw = rfp_row["value"]
     val_str = f"£{float(val_raw):,.2f}" if val_raw is not None else "N/A"
     date_str = rfp_row["date_submitted"] or "Draft"
     svc_str = ", ".join(services_names) if services_names else "General"
-    meta_text = f"Client: {client_name} | Est. Value: {val_str} | Date: {date_str} | Services: {svc_str}\n\n"
+    agency_prefix = f"{agency_name} | " if agency_name else ""
+    if include_internal_value:
+        meta_text = f"{agency_prefix}Client: {client_name} | Est. Value: {val_str} | Date: {date_str} | Services: {svc_str}\n\n"
+    else:
+        meta_text = f"{agency_prefix}Client: {client_name} | Date: {date_str} | Services: {svc_str}\n\n"
     requests.append({
         "insertText": {
             "location": {"index": current_idx},
@@ -353,11 +387,29 @@ def build_export_payload(
 
 
 def log_export_payload(rfp_id: int, mode: str, doc_url: str, payload: Dict[str, Any]) -> None:
-    """Write export audit log entry to backend/logs/google_export.log."""
-    logs_dir = Path(__file__).resolve().parent.parent.parent / "logs"
+    """Write export audit log entry to $LOG_DIR/google_export.log (or $DATA_DIR/logs or backend/logs)."""
+    explicit_logs = os.getenv("LOG_DIR", "").strip()
+    data_dir = os.getenv("DATA_DIR", "").strip()
+    if explicit_logs:
+        logs_dir = Path(explicit_logs)
+    elif data_dir:
+        logs_dir = Path(data_dir) / "logs"
+    else:
+        logs_dir = Path(__file__).resolve().parent.parent.parent / "logs"
     logs_dir.mkdir(parents=True, exist_ok=True)
     log_file = logs_dir / "google_export.log"
 
+    # Rotate when log exceeds 5 MB (retaining one backup file, restricted permissions)
+    try:
+        if log_file.is_file() and log_file.stat().st_size > 5 * 1024 * 1024:
+            rotated = logs_dir / "google_export.log.1"
+            os.replace(log_file, rotated)
+            os.chmod(rotated, 0o600)
+    except OSError:
+        pass
+
+    is_prod = os.environ.get("APP_ENV", os.environ.get("ENV", "")).strip().lower() == "production"
+    include_payload = mode == "mock" and not is_prod
     log_entry = {
         "timestamp": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
         "rfp_id": rfp_id,
@@ -365,17 +417,27 @@ def log_export_payload(rfp_id: int, mode: str, doc_url: str, payload: Dict[str, 
         "doc_url": doc_url,
         "requests_count": len(payload.get("batch_update", {}).get("requests", [])),
         "comments_count": len(payload.get("comments", [])),
-        "payload": payload,
     }
+    if include_payload:
+        log_entry["payload"] = payload
 
-    with open(log_file, "a", encoding="utf-8") as f:
-        f.write(json.dumps(log_entry) + "\n")
+    line = (json.dumps(log_entry) + "\n").encode("utf-8")
+    fd = os.open(str(log_file), os.O_APPEND | os.O_CREAT | os.O_WRONLY, 0o600)
+    try:
+        os.write(fd, line)
+    finally:
+        os.close(fd)
+    try:
+        os.chmod(log_file, 0o600)
+    except OSError:
+        pass
 
 
 def execute_export(
     conn: sqlite3.Connection,
     rfp_id: int,
     override_mode: Optional[str] = None,
+    mark_submitted: bool = False,
 ) -> Any:
     """Coordinate Google Docs export execution in mock or live mode."""
     # 1. Fetch RFP record
@@ -392,15 +454,42 @@ def execute_export(
 
     mode = override_mode or ("mock" if settings_row["mock_google_export"] else "live")
 
-    # 3. Handle Live Mode Validation
-    if mode == "live":
-        cred_path = settings_row["google_credentials_path"] or "credentials.json"
-        resolved_cred = cred_path
-        if not os.path.isabs(resolved_cred):
-            base_dir = Path(__file__).resolve().parent.parent.parent
-            resolved_cred = str(base_dir / cred_path)
+    # Enforce per-RFP confidentiality lock before sending data to Google Docs
+    if mode == "live" and "local_only" in rfp.keys() and rfp["local_only"]:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="This RFP is locked to local models only; live Google Docs export is blocked.",
+        )
 
-        target_file = cred_path if os.path.exists(cred_path) else (resolved_cred if os.path.exists(resolved_cred) else None)
+    # 3. Handle Live Mode Validation (confined to repo/backend directory to block path traversal)
+    if mode == "live":
+        cred_path = (settings_row["google_credentials_path"] or "credentials.json").strip()
+        backend_dir = Path(__file__).resolve().parent.parent.parent
+        repo_root = backend_dir.parent
+        db_dir = Path(os.getenv("DATABASE_PATH", str(backend_dir / "data" / "rfp_assistant.db"))).resolve().parent
+
+        allowed_roots = [backend_dir.resolve(), repo_root.resolve(), db_dir]
+        candidate = Path(cred_path)
+        resolved_candidates = (
+            [candidate.resolve()]
+            if candidate.is_absolute()
+            else [(backend_dir / candidate).resolve(), (repo_root / candidate).resolve()]
+        )
+
+        target_file = None
+        for rc in resolved_candidates:
+            in_bounds = any(rc == root or root in rc.parents for root in allowed_roots)
+            if not in_bounds:
+                return JSONResponse(
+                    status_code=status.HTTP_400_BAD_REQUEST,
+                    content={
+                        "error": "Credentials path must reside within the application directory.",
+                        "detail": "Credentials path must reside within the application directory.",
+                    },
+                )
+            if rc.is_file():
+                target_file = str(rc)
+                break
         is_placeholder = False
         if target_file:
             try:
@@ -445,11 +534,19 @@ def execute_export(
     open_questions = cur_oq.fetchall()
 
     # 5. Build Payload
+    agency_name = ""
+    try:
+        agency_name = settings_row["agency_name"] or ""
+    except (KeyError, IndexError):
+        agency_name = ""
+
     payload, doc_id, doc_url = build_export_payload(
         rfp_row=rfp,
         sections=sections,
         open_questions=open_questions,
         services_names=services_names,
+        agency_name=agency_name,
+        include_internal_value=False,
     )
 
     # 6. Mock vs Live Execution
@@ -474,6 +571,7 @@ def execute_export(
     # Live Mode Execution (when credentials exist)
     try:
         from google.oauth2.credentials import Credentials
+        from google.oauth2 import service_account
         from google_auth_oauthlib.flow import InstalledAppFlow
         from googleapiclient.discovery import build
     except ImportError:
@@ -486,19 +584,40 @@ def execute_export(
         )
 
     try:
+        import sys as _sys
         SCOPES = [
             "https://www.googleapis.com/auth/documents",
             "https://www.googleapis.com/auth/drive",
         ]
         resolved_cred = target_file
         creds = None
-        # Attempt loading authorized user file if valid tokens are present
+
+        # 1. Headless Service Account JSON (recommended for Docker / server deployments)
         try:
-            creds = Credentials.from_authorized_user_file(resolved_cred, SCOPES)
+            with open(resolved_cred, "r", encoding="utf-8") as _cf:
+                raw_cred_json = json.load(_cf)
         except Exception:
-            # Fall back to client secrets OAuth flow
-            flow = InstalledAppFlow.from_client_secrets_file(resolved_cred, SCOPES)
-            creds = flow.run_local_server(port=0)
+            raw_cred_json = {}
+
+        if isinstance(raw_cred_json, dict) and raw_cred_json.get("type") == "service_account":
+            creds = service_account.Credentials.from_service_account_file(resolved_cred, scopes=SCOPES)
+        else:
+            # 2. Pre-authorised OAuth user token JSON (headless refresh)
+            try:
+                creds = Credentials.from_authorized_user_file(resolved_cred, SCOPES)
+            except Exception:
+                # 3. Interactive local browser flow ONLY when running interactively with a TTY
+                is_headless = os.environ.get("HEADLESS_MODE", "").strip().lower() in ("1", "true", "yes") or not _sys.stdin.isatty()
+                if is_headless:
+                    return JSONResponse(
+                        status_code=status.HTTP_400_BAD_REQUEST,
+                        content={
+                            "error": "Headless environment cannot run interactive Google OAuth browser flow.",
+                            "detail": "Supply a Google Service Account JSON (type='service_account') or a pre-authorised user token.json.",
+                        },
+                    )
+                flow = InstalledAppFlow.from_client_secrets_file(resolved_cred, SCOPES)
+                creds = flow.run_local_server(port=0)
 
         docs_service = build("docs", "v1", credentials=creds)
         drive_service = build("drive", "v3", credentials=creds)
@@ -524,11 +643,17 @@ def execute_export(
 
         log_export_payload(rfp_id=rfp_id, mode="live", doc_url=real_doc_url, payload=payload)
 
-        # 4. Persist in Database and advance status
-        conn.execute(
-            "UPDATE rfps SET final_doc_link = ?, status = 'submitted', updated_at = CURRENT_TIMESTAMP WHERE id = ?;",
-            (real_doc_url, rfp_id),
-        )
+        # 4. Persist link; only advance status to 'submitted' when explicitly requested.
+        if mark_submitted:
+            conn.execute(
+                "UPDATE rfps SET final_doc_link = ?, status = 'submitted', date_submitted = COALESCE(date_submitted, DATE('now')), updated_at = CURRENT_TIMESTAMP WHERE id = ?;",
+                (real_doc_url, rfp_id),
+            )
+        else:
+            conn.execute(
+                "UPDATE rfps SET final_doc_link = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?;",
+                (real_doc_url, rfp_id),
+            )
         conn.commit()
 
         return {

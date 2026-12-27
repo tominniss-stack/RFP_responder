@@ -153,10 +153,12 @@ class TestGoogleDocsExport(unittest.TestCase):
         self.assertIn("updateParagraphStyle", title_style)
         self.assertEqual(title_style["updateParagraphStyle"]["paragraphStyle"]["namedStyleType"], "TITLE")
 
-        # Check SUBTITLE insertion and style
+        # Check SUBTITLE insertion and style (client-facing: omits internal Est. Value)
         meta_insert = requests[2]
         self.assertIn("insertText", meta_insert)
-        self.assertIn("£75,000.00", meta_insert["insertText"]["text"])
+        self.assertIn("Another Marketing Agency", meta_insert["insertText"]["text"])
+        self.assertIn("Acme Health Authority", meta_insert["insertText"]["text"])
+        self.assertNotIn("£75,000.00", meta_insert["insertText"]["text"])
 
         meta_style = requests[3]
         self.assertIn("updateParagraphStyle", meta_style)
@@ -297,8 +299,10 @@ class TestGoogleDocsExport(unittest.TestCase):
 
     def test_12_live_mode_client_execution_mocked(self):
         """Live export with valid credentials invokes Google Docs and Drive APIs and updates database."""
-        # Create a valid (non-placeholder) credentials file
-        with tempfile.NamedTemporaryFile(mode="w", suffix=".json", delete=False) as cred_file:
+        # Create a valid (non-placeholder) credentials file inside backend/data
+        cred_dir = Path(__file__).resolve().parent.parent / "data"
+        cred_dir.mkdir(parents=True, exist_ok=True)
+        with tempfile.NamedTemporaryFile(mode="w", suffix=".json", dir=str(cred_dir), delete=False) as cred_file:
             json.dump({
                 "installed": {
                     "client_id": "test-client-id-123.apps.googleusercontent.com",
@@ -342,14 +346,15 @@ class TestGoogleDocsExport(unittest.TestCase):
                 "google": mock_google,
                 "google.oauth2": mock_oauth2,
                 "google.oauth2.credentials": mock_oauth2,
+                "google.oauth2.service_account": mock_oauth2,
                 "google_auth_oauthlib": mock_flow_mod,
                 "google_auth_oauthlib.flow": mock_flow_mod,
                 "googleapiclient": mock_discovery,
                 "googleapiclient.discovery": mock_discovery,
-            }):
+            }), patch("sys.stdin.isatty", return_value=True):
                 res = self.client.post(
                     f"/api/rfps/{self.rfp_id}/export",
-                    json={"export_mode": "live"},
+                    json={"export_mode": "live", "mark_submitted": True},
                 )
                 self.assertEqual(res.status_code, 200)
                 data = res.json()
@@ -376,8 +381,10 @@ class TestGoogleDocsExport(unittest.TestCase):
 
     def test_13_live_mode_missing_libraries_clean_500(self):
         """Live export when google client libraries are missing returns clean HTTP 500."""
-        # Create a valid (non-placeholder) credentials file
-        with tempfile.NamedTemporaryFile(mode="w", suffix=".json", delete=False) as cred_file:
+        # Create a valid (non-placeholder) credentials file inside backend/data
+        cred_dir = Path(__file__).resolve().parent.parent / "data"
+        cred_dir.mkdir(parents=True, exist_ok=True)
+        with tempfile.NamedTemporaryFile(mode="w", suffix=".json", dir=str(cred_dir), delete=False) as cred_file:
             json.dump({
                 "installed": {
                     "client_id": "test-client-id-123.apps.googleusercontent.com",
@@ -404,7 +411,7 @@ class TestGoogleDocsExport(unittest.TestCase):
             with patch("builtins.__import__", side_effect=fake_import):
                 res = self.client.post(
                     f"/api/rfps/{self.rfp_id}/export",
-                    json={"export_mode": "live"},
+                    json={"export_mode": "live", "mark_submitted": True},
                 )
                 self.assertEqual(res.status_code, 500)
                 body = res.json()

@@ -1,25 +1,20 @@
-# Core web framework
-fastapi>=0.115.0
-starlette>=0.40.0
-pydantic>=2.10.0
-uvicorn[standard]>=0.20.0
+# Pinned production dependencies (Python 3.11+) — tests live in requirements-dev.txt
+fastapi==0.165.2
+starlette==1.10.0
+pydantic==2.13.5
+pydantic_core==2.46.5
+uvicorn[standard]==0.39.0
+httpx==0.28.1
+python-dotenv==1.2.4
+anyio==4.16.0
+cryptography==51.0.1
+pdfplumber==0.11.11
+pillow==13.0.0
+python-docx==1.2.0
+reportlab==4.4.10
+svglib==2.5.0
+defusedxml==0.7.1
 
-# HTTP & async
-httpx>=0.28.0
-python-dotenv>=1.0.0
-anyio>=4.0.0
-
-# Document ingestion
-pdfplumber>=0.11.0
-python-docx>=1.0.0
-
-# Testing
-pytest>=7.0.0
-
-# ---------------------------------------------------------------------------
-# Optional extras — install only if you enable the corresponding feature.
-# ---------------------------------------------------------------------------
-# Live Google Docs export (Settings → Mock export OFF):
+# Optional extras — install only if you enable the corresponding feature:
 #   pip install google-api-python-client google-auth-oauthlib google-auth-httplib2
-# ChromaDB vector store (otherwise a pure-Python TF-IDF store is used):
 #   pip install chromadb

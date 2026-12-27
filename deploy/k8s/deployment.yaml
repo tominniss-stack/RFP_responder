@@ -1,0 +1,131 @@
+# Kubernetes manifest for single-tenant enterprise deployments (EKS, GKE, AKS, k3s).
+# Uses a single-replica StatefulSet because SQLite WAL requires ReadWriteOnce storage
+# attached to ONE pod at a time. For multi-agency SaaS, deploy one release/namespace per agency.
+#
+#   kubectl create namespace rfp-assistant
+#   kubectl apply -n rfp-assistant -f deploy/k8s/secret.yaml   # copied from secret.example.yaml
+#   kubectl apply -n rfp-assistant -f deploy/k8s/deployment.yaml
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: rfp-assistant
+  labels:
+    app.kubernetes.io/name: rfp-assistant
+spec:
+  serviceName: rfp-assistant
+  replicas: 1
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: rfp-assistant
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: rfp-assistant
+    spec:
+      securityContext:
+        runAsNonRoot: true
+        fsGroup: 100
+      containers:
+        - name: app
+          # Replace with your private registry image built from the root Dockerfile
+          image: ghcr.io/your-org/rfp-response-assistant:1.1.0
+          imagePullPolicy: IfNotPresent
+          ports:
+            - name: http
+              containerPort: 8080
+          env:
+            - name: APP_ENV
+              value: "production"
+            - name: SERVE_FRONTEND
+              value: "1"
+            - name: DATA_DIR
+              value: "/data"
+            - name: HOST
+              value: "0.0.0.0"
+            - name: PORT
+              value: "8080"
+            - name: AUTH_MODE
+              value: "local"
+            - name: TRUST_PROXY
+              value: "1"
+            - name: COOKIE_SECURE
+              value: "true"
+            - name: REQUIRE_APPROVAL_TO_EXPORT
+              value: "1"
+          envFrom:
+            - secretRef:
+                name: rfp-assistant-secrets
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop: ["ALL"]
+          volumeMounts:
+            - name: data
+              mountPath: /data
+          livenessProbe:
+            httpGet:
+              path: /api/health
+              port: http
+            initialDelaySeconds: 15
+            periodSeconds: 20
+            timeoutSeconds: 3
+          readinessProbe:
+            httpGet:
+              path: /api/health
+              port: http
+            initialDelaySeconds: 5
+            periodSeconds: 10
+            timeoutSeconds: 3
+          resources:
+            requests:
+              cpu: 250m
+              memory: 512Mi
+            limits:
+              cpu: "1"
+              memory: 1536Mi
+  volumeClaimTemplates:
+    - metadata:
+        name: data
+      spec:
+        accessModes: ["ReadWriteOnce"]
+        resources:
+          requests:
+            storage: 10Gi
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: rfp-assistant
+spec:
+  selector:
+    app.kubernetes.io/name: rfp-assistant
+  ports:
+    - name: http
+      port: 80
+      targetPort: http
+---
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: rfp-assistant
+  annotations:
+    # Tune for your ingress controller (nginx-ingress example below)
+    nginx.ingress.kubernetes.io/proxy-body-size: "25m"
+    nginx.ingress.kubernetes.io/proxy-read-timeout: "300"
+    nginx.ingress.kubernetes.io/proxy-send-timeout: "300"
+spec:
+  tls:
+    - hosts:
+        - bids.your-agency.com
+      secretName: rfp-assistant-tls
+  rules:
+    - host: bids.your-agency.com
+      http:
+        paths:
+          - path: /
+            pathType: Prefix
+            backend:
+              service:
+                name: rfp-assistant
+                port:
+                  number: 80

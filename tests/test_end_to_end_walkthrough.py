@@ -25,16 +25,24 @@ for p in venv_pkgs:
     if p not in sys.path:
         sys.path.insert(0, p)
 
+import tempfile
 from fastapi.testclient import TestClient
 from app.main import app
+import app.database as app_db
 from app.database import get_db_connection, init_db
 
 
 class TestManualWalkthroughAndAcceptanceCriteria(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        # Ensure database tables and seed data exist before running walkthrough
-        init_db()
+        # Isolate walkthrough tests in a temporary SQLite DB so the live app DB
+        # and user API keys/prompts are never overwritten by pytest runs.
+        cls._tmp_dir = tempfile.TemporaryDirectory()
+        cls._orig_db_path = app_db.DATABASE_PATH
+        cls._test_db_path = str(Path(cls._tmp_dir.name) / "walkthrough_test.db")
+        app_db.DATABASE_PATH = cls._test_db_path
+        init_db(cls._test_db_path)
+
         cls.client = TestClient(app)
         cls.docx_path = PROJECT_ROOT / "backend" / "data" / "sample_rfp.docx"
         cls.pdf_path = PROJECT_ROOT / "backend" / "data" / "sample_rfp.pdf"
@@ -42,6 +50,11 @@ class TestManualWalkthroughAndAcceptanceCriteria(unittest.TestCase):
 
         assert cls.docx_path.exists(), f"Missing {cls.docx_path}"
         assert cls.pdf_path.exists(), f"Missing {cls.pdf_path}"
+
+    @classmethod
+    def tearDownClass(cls):
+        app_db.DATABASE_PATH = cls._orig_db_path
+        cls._tmp_dir.cleanup()
 
     # =========================================================================
     # PART 1: 6-STEP MANUAL WALKTHROUGH ON REAL APPLICATION STACK
@@ -456,7 +469,7 @@ class TestManualWalkthroughAndAcceptanceCriteria(unittest.TestCase):
 
         # Update independently
         update_res = self.client.put("/api/settings", json={
-            "classification_model": "gemini-2.5-flash",
+            "classification_model": "gemini-3.1-flash-lite-preview",
             "generation_model": "claude-sonnet-4-5",
             "claude_api_key": "sk-ant-test-12345",
             "gemini_api_key": "AIzaSyTest67890",
@@ -467,7 +480,7 @@ class TestManualWalkthroughAndAcceptanceCriteria(unittest.TestCase):
         })
         self.assertEqual(update_res.status_code, 200)
         updated = update_res.json()
-        self.assertEqual(updated["classification_model"], "gemini-2.5-flash")
+        self.assertEqual(updated["classification_model"], "gemini-3.1-flash-lite-preview")
         self.assertEqual(updated["generation_model"], "claude-sonnet-4-5")
 
     def test_10_ac_mock_export_banner_and_readme_instructions(self):

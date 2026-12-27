@@ -177,7 +177,7 @@ class ContractReferenceEngine:
         cur.execute("""
             CREATE TABLE settings (
                 id INTEGER PRIMARY KEY CHECK(id = 1),
-                classification_model TEXT NOT NULL DEFAULT 'gemini-2.5-flash',
+                classification_model TEXT NOT NULL DEFAULT 'gemini-3.1-flash-lite-preview',
                 generation_model TEXT NOT NULL DEFAULT 'claude-sonnet-4-5',
                 claude_api_key TEXT,
                 gemini_api_key TEXT,

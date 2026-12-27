@@ -1,14 +1,36 @@
-import React from 'react';
-import { FileText, BookOpen, PlusCircle, Settings as SettingsIcon, Sun, Moon } from 'lucide-react';
+import React, { useState } from 'react';
+import { FileText, BookOpen, PlusCircle, Settings as SettingsIcon, Sun, Moon, Menu, X } from 'lucide-react';
 import Logo from './Logo';
+import { DEFAULT_AGENCY_NAME, DEFAULT_PRODUCT_TAGLINE } from '../utils/branding';
 
-export default function Navbar({ activeTab, onSelectTab, apiConnected, mockExportActive, isDark, onToggleDark }) {
+export default function Navbar({
+  activeTab,
+  onSelectTab,
+  apiConnected,
+  mockExportActive,
+  isDark,
+  onToggleDark,
+  branding = {},
+  authUser = null,
+  onSignOut,
+}) {
+  const [mobileOpen, setMobileOpen] = useState(false);
+
   const navItems = [
     { id: 'tracker', label: 'RFP Tracker', icon: FileText, href: '#/' },
     { id: 'new-rfp', label: 'New RFP', icon: PlusCircle, href: '#/new-rfp' },
     { id: 'kb', label: 'Knowledge Base', icon: BookOpen, href: '#/kb' },
     { id: 'settings', label: 'Settings', icon: SettingsIcon, href: '#/settings' },
   ];
+
+  const agencyName = branding.agency_name || DEFAULT_AGENCY_NAME;
+  const tagline = branding.product_tagline || DEFAULT_PRODUCT_TAGLINE;
+  const logoSrc = isDark ? branding.logo_dark || branding.logo_light : branding.logo_light || branding.logo_dark;
+
+  function go(id) {
+    setMobileOpen(false);
+    onSelectTab(id);
+  }
 
   return (
     <header className="bg-surface border-b border-border sticky top-0 z-30 transition-colors">
@@ -17,21 +39,21 @@ export default function Navbar({ activeTab, onSelectTab, apiConnected, mockExpor
           {/* Brand */}
           <a
             href="#/"
-            className="flex items-center gap-3 rounded-md"
+            className="flex items-center gap-3 rounded-md min-w-0"
             onClick={(e) => {
               e.preventDefault();
-              onSelectTab('tracker');
+              go('tracker');
             }}
           >
-            <Logo className="h-8 w-8" />
-            <span className="hidden sm:block leading-tight">
-              <span className="font-bold text-sm tracking-tight text-ink block">Another Marketing Agency</span>
-              <span className="text-xs font-medium text-ink-muted tracking-wide uppercase">RFP Response Assistant</span>
+            <Logo className="h-8 w-8" title={agencyName} src={logoSrc} />
+            <span className="leading-tight truncate">
+              <span className="font-semibold text-sm tracking-tight text-ink block truncate">{agencyName}</span>
+              <span className="text-xs text-ink-muted block truncate">{tagline}</span>
             </span>
           </a>
 
-          {/* Primary navigation */}
-          <nav aria-label="Primary" className="flex gap-1">
+          {/* Desktop navigation */}
+          <nav aria-label="Primary" className="hidden md:flex items-center gap-1">
             {navItems.map((item) => {
               const Icon = item.icon;
               const isActive = activeTab === item.id;
@@ -41,33 +63,34 @@ export default function Navbar({ activeTab, onSelectTab, apiConnected, mockExpor
                   href={item.href}
                   onClick={(e) => {
                     e.preventDefault();
-                    onSelectTab(item.id);
+                    go(item.id);
                   }}
                   aria-current={isActive ? 'page' : undefined}
-                  className={`flex items-center gap-2 px-3 py-2 rounded-md text-sm transition-colors ${
-                    isActive ? 'bg-accent text-accent-ink font-semibold' : 'text-ink-muted hover:text-ink hover:bg-surface-raised font-medium'
+                  className={`flex items-center gap-2 px-3 py-2 text-sm border-b-2 transition-colors whitespace-nowrap ${
+                    isActive
+                      ? 'border-accent text-ink font-semibold'
+                      : 'border-transparent text-ink-muted hover:text-ink font-medium'
                   }`}
                 >
                   <Icon className="w-4 h-4" aria-hidden="true" />
-                  <span className="hidden md:inline">{item.label}</span>
-                  <span className="sr-only md:hidden">{item.label}</span>
+                  <span>{item.label}</span>
                 </a>
               );
             })}
           </nav>
 
-          {/* Status + theme */}
-          <div className="flex items-center gap-3">
+          {/* Status + theme + mobile menu toggle */}
+          <div className="flex items-center gap-3 flex-shrink-0">
             {mockExportActive && (
-              <span className="hidden lg:inline-flex chip chip-neutral">Mock export mode</span>
+              <span className="hidden lg:inline text-xs text-ink-muted">Dry-run export</span>
             )}
 
-            <span className="flex items-center gap-1.5 text-xs" role="status">
+            <span className="hidden sm:inline-flex items-center gap-1.5 text-xs text-ink-muted" role="status">
               <span
-                className={`w-2 h-2 rounded-full ${apiConnected ? 'bg-success motion-safe:animate-pulse' : 'bg-warning'}`}
+                className={`w-1.5 h-1.5 rounded-sm ${apiConnected ? 'bg-success' : 'bg-warning'}`}
                 aria-hidden="true"
               />
-              <span className="font-medium text-ink-muted">{apiConnected ? 'API live' : 'Connecting…'}</span>
+              <span>{apiConnected ? 'API ready' : 'Connecting…'}</span>
             </span>
 
             <button
@@ -80,9 +103,70 @@ export default function Navbar({ activeTab, onSelectTab, apiConnected, mockExpor
             >
               {isDark ? <Sun className="w-4 h-4" aria-hidden="true" /> : <Moon className="w-4 h-4" aria-hidden="true" />}
             </button>
+
+            {authUser && onSignOut && (
+              <button
+                type="button"
+                onClick={onSignOut}
+                className="hidden sm:inline text-xs font-medium text-ink-muted hover:text-ink underline underline-offset-2"
+              >
+                Sign out
+              </button>
+            )}
+
+            <button
+              type="button"
+              onClick={() => setMobileOpen((o) => !o)}
+              className="md:hidden btn-icon border border-border-strong"
+              aria-expanded={mobileOpen}
+              aria-controls="mobile-nav"
+              aria-label={mobileOpen ? 'Close navigation menu' : 'Open navigation menu'}
+            >
+              {mobileOpen ? <X className="w-4 h-4" aria-hidden="true" /> : <Menu className="w-4 h-4" aria-hidden="true" />}
+            </button>
           </div>
         </div>
       </div>
+
+      {/* Responsive mobile drawer */}
+      {mobileOpen && (
+        <nav
+          id="mobile-nav"
+          aria-label="Mobile primary"
+          className="md:hidden border-t border-border bg-surface px-4 py-2 space-y-1"
+        >
+          {navItems.map((item) => {
+            const Icon = item.icon;
+            const isActive = activeTab === item.id;
+            return (
+              <a
+                key={item.id}
+                href={item.href}
+                onClick={(e) => {
+                  e.preventDefault();
+                  go(item.id);
+                }}
+                aria-current={isActive ? 'page' : undefined}
+                className={`flex items-center gap-2.5 px-3 py-2.5 text-sm rounded-md ${
+                  isActive
+                    ? 'bg-surface-raised text-ink font-semibold border-l-2 border-accent'
+                    : 'text-ink-muted hover:text-ink hover:bg-surface-raised/60 font-medium'
+                }`}
+              >
+                <Icon className="w-4 h-4" aria-hidden="true" />
+                <span>{item.label}</span>
+              </a>
+            );
+          })}
+          <div className="pt-2 mt-2 border-t border-border px-3 pb-1 flex items-center justify-between text-xs text-ink-muted">
+            <span className="inline-flex items-center gap-1.5">
+              <span className={`w-1.5 h-1.5 rounded-sm ${apiConnected ? 'bg-success' : 'bg-warning'}`} aria-hidden="true" />
+              <span>{apiConnected ? 'API ready' : 'Connecting…'}</span>
+            </span>
+            {mockExportActive && <span>Dry-run export</span>}
+          </div>
+        </nav>
+      )}
     </header>
   );
 }

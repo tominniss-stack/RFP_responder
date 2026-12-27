@@ -1,5 +1,5 @@
 import React, { useState, useEffect, useRef, useCallback } from 'react';
-import { ArrowLeft, Loader2, AlertCircle, FileText, Search, BookOpen, List, Plus, ArrowUpRight, RefreshCw } from 'lucide-react';
+import { ArrowLeft, Loader2, AlertCircle, FileText, Search, BookOpen, List, Plus, ArrowUpRight, RefreshCw, Banknote, MessageSquare, Shield, Archive, ClipboardCheck } from 'lucide-react';
 import { api } from '../services/api';
 import { normalizeClassification } from '../components/Badge';
 import { useToast } from '../components/Toast';
@@ -11,11 +11,14 @@ import BrainDumpPanel from '../components/rfp/BrainDumpPanel';
 import SectionCard from '../components/rfp/SectionCard';
 import FullDocumentView from '../components/rfp/FullDocumentView';
 import OriginalBriefView, { OriginalBriefDrawer, briefAsText } from '../components/rfp/OriginalBriefView';
+import RFPPricingBuilder from '../components/rfp/RFPPricingBuilder';
+import ReviewApprovalPanel from '../components/rfp/ReviewApprovalPanel';
+import BriefAssessmentPanel from '../components/rfp/BriefAssessmentPanel';
 import { EditDetailsModal, AddSectionModal, ExportSuccessModal } from '../components/rfp/RFPModals';
-import { appendMarkdown, sortSections } from '../components/rfp/markdownInsert';
+import { appendMarkdown, insertMarkdownAtCursor, sortSections } from '../components/rfp/markdownInsert';
 import { formatGBP } from '../components/Badge';
 
-const EMPTY_EDIT = { client_name: '', value: '', budget_type: 'fixed', budget_notes: '', deadline: '', status: 'draft', outcome_feedback: '', hubspot_deal_id: '' };
+const EMPTY_EDIT = { client_name: '', value: '', budget_type: 'fixed', budget_notes: '', deadline: '', status: 'draft', bid_owner: '', outcome_feedback: '', hubspot_deal_id: '', salesforce_opportunity_id: '' };
 const EMPTY_SECTION = { heading: '', original_text: '', classification: 'strategic_decision' };
 
 function useMap(initial = {}) {
@@ -33,9 +36,12 @@ function useMap(initial = {}) {
   return [map, set, unset, setMap];
 }
 
-export default function RFPDetail({ rfpId, onBack }) {
+export default function RFPDetail({ rfpId, onBack, branding = {}, isDark = false, authStatus = null }) {
   const toast = useToast();
   const confirm = useConfirm();
+  const userRole = authStatus?.user?.role || 'admin';
+  const canEditBid = userRole !== 'viewer';
+  const [archiving, setArchiving] = useState(false);
 
   const [rfp, setRfp] = useState(null);
   const [loading, setLoading] = useState(true);
@@ -76,7 +82,16 @@ export default function RFPDetail({ rfpId, onBack }) {
 
   const [outcomeSelection, setOutcomeSelection] = useState('pending');
   const [outcomeFeedback, setOutcomeFeedback] = useState('');
+  const [feedbackCategory, setFeedbackCategory] = useState('');
+  const [learningNote, setLearningNote] = useState('');
+  const [excludeFromLearning, setExcludeFromLearning] = useState(false);
   const [isSavingOutcome, setIsSavingOutcome] = useState(false);
+  const [readiness, setReadiness] = useState(null);
+  const [learningsData, setLearningsData] = useState({ learnings: [], suppressed_noise_count: 0, tov_exemplars: [] });
+  const [downloadingFormat, setDownloadingFormat] = useState(null);
+  const [syncingPricing, setSyncingPricing] = useState(false);
+  const [syncingHubSpot, setSyncingHubSpot] = useState(false);
+  const [syncingSalesforce, setSyncingSalesforce] = useState(false);
 
   const [showEditDetails, setShowEditDetails] = useState(false);
   const [editForm, setEditForm] = useState(EMPTY_EDIT);
@@ -89,14 +104,29 @@ export default function RFPDetail({ rfpId, onBack }) {
   const [copiedFullDoc, setCopiedFullDoc] = useState(false);
   const [inline, setInline] = useState({ sectionId: null, content: '', saving: false });
   const [inlinePreview, setInlinePreview] = useState(false);
+  const [pinnedHints, setPinnedHints, unsetPinnedHint] = useMap();
 
   const sectionRefs = useRef({});
+
+  const refreshMeta = useCallback(async () => {
+    try {
+      const [rd, lrn] = await Promise.all([
+        api.getExportReadiness(rfpId).catch(() => null),
+        api.getRFPLearnings(rfpId).catch(() => ({ learnings: [], suppressed_noise_count: 0, tov_exemplars: [] })),
+      ]);
+      if (rd) setReadiness(rd);
+      if (lrn) setLearningsData(lrn);
+    } catch {
+      // non-fatal background metadata
+    }
+  }, [rfpId]);
 
   const refresh = useCallback(async () => {
     const data = await api.getRFP(rfpId);
     setRfp(data);
+    refreshMeta();
     return data;
-  }, [rfpId]);
+  }, [rfpId, refreshMeta]);
 
   useEffect(() => {
     let cancelled = false;
@@ -110,11 +140,15 @@ export default function RFPDetail({ rfpId, onBack }) {
         const status = (data.status || 'draft').toLowerCase();
         setOutcomeSelection(['won', 'lost', 'no decision'].includes(status) ? status : 'pending');
         setOutcomeFeedback(data.outcome_feedback || '');
+        setFeedbackCategory(data.feedback_category || '');
+        setLearningNote(data.learning_note || '');
+        setExcludeFromLearning(Boolean(data.exclude_from_learning));
         const initial = {};
         (data.sections || []).forEach((s) => {
           initial[s.id] = s.final_content || s.draft_content || '';
         });
         setEditorContents(initial);
+        refreshMeta();
       } catch (err) {
         if (!cancelled) setLoadError(err.message || 'Could not load the RFP.');
       } finally {
@@ -124,7 +158,7 @@ export default function RFPDetail({ rfpId, onBack }) {
     return () => {
       cancelled = true;
     };
-  }, [rfpId, setEditorContents]);
+  }, [rfpId, setEditorContents, refreshMeta]);
 
   async function run(fn, { success, failure }) {
     try {
@@ -136,7 +170,108 @@ export default function RFPDetail({ rfpId, onBack }) {
   }
 
   // ---- Header actions -------------------------------------------------------
+  async function confirmExportReadiness(formatLabel) {
+    let rd = readiness;
+    try {
+      rd = await api.getExportReadiness(rfp.id);
+      setReadiness(rd);
+    } catch {
+      // fall back to last known readiness
+    }
+    if (!rd) return true;
+    const issues = [];
+    if (rd.pricing_out_of_sync) {
+      issues.push('the Pricing section does not match the latest total in the Pricing & discounts builder');
+    }
+    if (rd.open_gaps_count > 0) {
+      issues.push(`${rd.open_gaps_count} open gap${rd.open_gaps_count === 1 ? '' : 's'} / [MORE INFO REQUIRED] marker${rd.open_gaps_count === 1 ? '' : 's'}`);
+    }
+    if (rd.open_comments_count > 0) {
+      issues.push(`${rd.open_comments_count} unresolved reviewer comment${rd.open_comments_count === 1 ? '' : 's'}`);
+    }
+    if (rd.needs_discount_approval) {
+      issues.push(`an unapproved ${rd.effective_discount_pct}% discount (≥15% requires sign-off)`);
+    }
+    if (issues.length === 0) return true;
+    return confirm({
+      title: `Export ${formatLabel} with ${issues.length} item${issues.length === 1 ? '' : 's'} to check?`,
+      message: `Before sending externally, note: ${issues.join('; ')}. Export draft anyway?`,
+      confirmLabel: 'Export draft anyway',
+    });
+  }
+
+  async function handleDownloadFile(format, options = {}) {
+    const label = format === 'pdf' ? 'PDF' : 'Word (.docx)';
+    const ok = await confirmExportReadiness(label);
+    if (!ok) return;
+    setDownloadingFormat(format);
+    await run(
+      async () => {
+        const filename = await api.downloadExportFile(rfp.id, format, options);
+        toast.success(`Downloaded ${filename}.`);
+      },
+      { failure: `${label} download failed.` }
+    );
+    setDownloadingFormat(null);
+  }
+
+  async function handleSyncHubSpot() {
+    setSyncingHubSpot(true);
+    await run(
+      async () => {
+        const res = await api.fetchCRMDeal('hubspot', rfp.hubspot_deal_id);
+        if (res?.ok) {
+          const snap = res.snapshot || {};
+          toast.info(
+            res.mode === 'dry_run'
+              ? `Read-only dry run for HubSpot #${rfp.hubspot_deal_id}: no CRM data altered.`
+              : `HubSpot #${rfp.hubspot_deal_id} (read-only): ${snap.stage || 'no stage'}${snap.value_gbp != null ? ` · £${snap.value_gbp.toLocaleString('en-GB')}` : ''}.`
+          );
+        } else {
+          toast.warning(res?.reason || 'HubSpot read-only lookup did not complete.');
+        }
+      },
+      { failure: 'HubSpot lookup failed.' }
+    );
+    setSyncingHubSpot(false);
+  }
+
+  async function handleSyncSalesforce() {
+    setSyncingSalesforce(true);
+    await run(
+      async () => {
+        const res = await api.fetchCRMDeal('salesforce', rfp.salesforce_opportunity_id);
+        if (res?.ok) {
+          const snap = res.snapshot || {};
+          toast.info(
+            res.mode === 'dry_run'
+              ? `Read-only dry run for Salesforce ${rfp.salesforce_opportunity_id}: no CRM data altered.`
+              : `Salesforce ${rfp.salesforce_opportunity_id} (read-only): ${snap.stage || 'no stage'}${snap.value_gbp != null ? ` · £${snap.value_gbp.toLocaleString('en-GB')}` : ''}.`
+          );
+        } else {
+          toast.warning(res?.reason || 'Salesforce read-only lookup did not complete.');
+        }
+      },
+      { failure: 'Salesforce lookup failed.' }
+    );
+    setSyncingSalesforce(false);
+  }
+
+  async function handleSyncPricingSection() {
+    setSyncingPricing(true);
+    await run(
+      async () => {
+        await api.applyRFPPricingToSection(rfp.id);
+        await refresh();
+      },
+      { success: 'Pricing section updated with the latest schedule.', failure: 'Could not update pricing section.' }
+    );
+    setSyncingPricing(false);
+  }
+
   async function handleExport() {
+    const ok = await confirmExportReadiness('Google Doc');
+    if (!ok) return;
     setIsExporting(true);
     await run(
       async () => {
@@ -154,7 +289,42 @@ export default function RFPDetail({ rfpId, onBack }) {
     setIsExporting(false);
   }
 
+  async function handleToggleLocalOnly() {
+    const nextVal = !Boolean(rfp.local_only);
+    await run(
+      async () => {
+        await api.updateRFP(rfp.id, { local_only: nextVal });
+        setRfp((prev) => ({ ...prev, local_only: nextVal ? 1 : 0 }));
+      },
+      {
+        success: nextVal ? 'Confidentiality lock enabled — cloud LLMs blocked for this RFP.' : 'Confidentiality lock removed.',
+        failure: 'Could not update confidentiality lock.',
+      }
+    );
+  }
+
+  async function handleArchiveToKB() {
+    setArchiving(true);
+    await run(
+      async () => {
+        const res = await api.archiveRFPToKB(rfp.id);
+        toast.success(`Archived to Knowledge Base as "${res.title}".`);
+      },
+      { failure: 'Could not archive proposal to Knowledge Base.' }
+    );
+    setArchiving(false);
+  }
+
   async function handleClassify() {
+    const openQs = (rfp.open_questions || []).filter((q) => q.status === 'open').length;
+    if (openQs > 0) {
+      const ok = await confirm({
+        title: 'Re-run section classification?',
+        message: `${openQs} unresolved open question${openQs === 1 ? '' : 's'} will be refreshed from the new classification. Answers you already resolved are kept intact.`,
+        confirmLabel: 'Re-classify sections',
+      });
+      if (!ok) return;
+    }
     setIsClassifying(true);
     await run(
       async () => {
@@ -172,14 +342,23 @@ export default function RFPDetail({ rfpId, onBack }) {
 
   async function generateOne(sectionId, { quiet = false } = {}) {
     setGenerating(sectionId, true);
+    const existingSec = (rfp.sections || []).find((s) => s.id === sectionId);
+    const hasSavedFinal = Boolean(existingSec?.final_content);
+    const baseline = existingSec?.final_content || existingSec?.draft_content || '';
+    const hasUnsavedEditor = editorContents[sectionId] !== undefined && editorContents[sectionId] !== baseline;
+    const preserveEditor = hasSavedFinal || hasUnsavedEditor;
     try {
       const res = await api.generateSectionDraft(rfp.id, sectionId);
       if (res?.provenance) setProvenance(sectionId, res.provenance);
       if (res?.engine) setEngine(sectionId, { engine: res.engine, model: res.model });
-      if (res?.draft_content) setEditorContent(sectionId, res.draft_content);
+      if (res?.draft_content && !preserveEditor) setEditorContent(sectionId, res.draft_content);
       if (!quiet) {
         await refresh();
-        toast.success('Draft generated.');
+        if (preserveEditor) {
+          toast.info(hasUnsavedEditor ? 'New AI draft generated. Your unsaved editor text was kept intact.' : 'New AI draft generated. Your saved final text was kept intact.');
+        } else {
+          toast.success('Draft generated.');
+        }
       }
       return true;
     } catch (err) {
@@ -216,10 +395,25 @@ export default function RFPDetail({ rfpId, onBack }) {
     const targetStatus = outcomeSelection === 'pending' ? (rfp.status === 'draft' ? 'draft' : 'submitted') : outcomeSelection;
     await run(
       async () => {
-        await api.updateRFP(rfp.id, { status: targetStatus, outcome_feedback: outcomeFeedback.trim() });
-        setRfp((prev) => ({ ...prev, status: targetStatus, outcome_feedback: outcomeFeedback.trim() }));
+        const updated = await api.updateRFP(rfp.id, {
+          status: targetStatus,
+          outcome_feedback: outcomeFeedback.trim(),
+          feedback_category: feedbackCategory,
+          learning_note: learningNote.trim(),
+          exclude_from_learning: excludeFromLearning,
+        });
+        setFeedbackCategory(updated?.feedback_category || feedbackCategory);
+        setRfp((prev) => ({
+          ...prev,
+          status: targetStatus,
+          outcome_feedback: outcomeFeedback.trim(),
+          feedback_category: updated?.feedback_category || feedbackCategory,
+          learning_note: learningNote.trim(),
+          exclude_from_learning: excludeFromLearning,
+        }));
+        refreshMeta();
       },
-      { success: 'Outcome saved.', failure: 'Failed to save outcome.' }
+      { success: 'Outcome & learning preferences saved.', failure: 'Failed to save outcome.' }
     );
     setIsSavingOutcome(false);
   }
@@ -233,8 +427,10 @@ export default function RFPDetail({ rfpId, onBack }) {
       budget_notes: rfp.budget_notes || '',
       deadline: rfp.deadline || '',
       status: rfp.status || 'draft',
+      bid_owner: rfp.bid_owner || '',
       outcome_feedback: rfp.outcome_feedback || '',
       hubspot_deal_id: rfp.hubspot_deal_id || '',
+      salesforce_opportunity_id: rfp.salesforce_opportunity_id || '',
     });
     setShowEditDetails(true);
   }
@@ -251,8 +447,10 @@ export default function RFPDetail({ rfpId, onBack }) {
           budget_notes: editForm.budget_notes.trim(),
           deadline: editForm.deadline || null,
           status: editForm.status,
+          bid_owner: editForm.bid_owner?.trim() || '',
           outcome_feedback: editForm.outcome_feedback.trim(),
           hubspot_deal_id: editForm.hubspot_deal_id?.trim() || null,
+          salesforce_opportunity_id: editForm.salesforce_opportunity_id?.trim() || '',
         });
         await refresh();
         setShowEditDetails(false);
@@ -425,6 +623,34 @@ export default function RFPDetail({ rfpId, onBack }) {
     setTimeout(() => el.classList.remove('ring-2', 'ring-accent'), 2000);
   }
 
+  const hasDirtyEditor = (rfp?.sections || []).some((s) => {
+    const base = s.final_content || s.draft_content || '';
+    return editorContents[s.id] !== undefined && editorContents[s.id] !== base;
+  });
+
+  useEffect(() => {
+    if (!hasDirtyEditor) return undefined;
+    const onBeforeUnload = (e) => {
+      e.preventDefault();
+      e.returnValue = '';
+    };
+    window.addEventListener('beforeunload', onBeforeUnload);
+    return () => window.removeEventListener('beforeunload', onBeforeUnload);
+  }, [hasDirtyEditor]);
+
+  async function handleTabChange(nextTab) {
+    if (nextTab === mainViewTab) return;
+    if (mainViewTab === 'sections' && hasDirtyEditor) {
+      const ok = await confirm({
+        title: 'Switch tab with unsaved edits?',
+        message: 'One or more section editors have unsaved text. Your edits stay in memory while you remain on this RFP, or click Save final response first.',
+        confirmLabel: 'Switch tab',
+      });
+      if (!ok) return;
+    }
+    setMainViewTab(nextTab);
+  }
+
   // ---- Render ---------------------------------------------------------------
   if (loading) {
     return (
@@ -470,6 +696,9 @@ export default function RFPDetail({ rfpId, onBack }) {
 
   const tabs = [
     { id: 'sections', label: `Sections (${sections.length})`, icon: List },
+    { id: 'pricing', label: 'Pricing & discounts', icon: Banknote },
+    { id: 'assessment', label: 'Brief assessment', icon: ClipboardCheck },
+    { id: 'review', label: 'Review & approval', icon: MessageSquare },
     { id: 'full-document', label: 'Full document', icon: FileText },
     { id: 'original-brief', label: 'Original brief', icon: BookOpen },
   ];
@@ -491,7 +720,21 @@ export default function RFPDetail({ rfpId, onBack }) {
       setViewMode(sec.id, 'editor');
       setEditorContent(sec.id, sec.final_content || sec.draft_content);
     },
-    insertMarkdown: (id, syntax) => setEditorContent(id, appendMarkdown(editorContents[id] ?? '', syntax)),
+    insertMarkdown: (id, syntax, textareaEl) => {
+      const cur = editorContents[id] ?? '';
+      if (textareaEl && typeof textareaEl.selectionStart === 'number') {
+        const next = insertMarkdownAtCursor(cur, syntax, textareaEl.selectionStart, textareaEl.selectionEnd);
+        setEditorContent(id, next.value);
+        requestAnimationFrame(() => {
+          textareaEl.focus();
+          textareaEl.setSelectionRange(next.caretStart, next.caretEnd);
+        });
+      } else {
+        setEditorContent(id, appendMarkdown(cur, syntax));
+      }
+    },
+    updateMeta: (id, patch) => patchSection(id, patch, 'section details'),
+    dismissHint: (id) => unsetPinnedHint(id),
     togglePreview: (id) => setPreviewMode(id, !previewModes[id]),
     setEditorContent,
     saveFinal: handleSaveFinal,
@@ -499,29 +742,86 @@ export default function RFPDetail({ rfpId, onBack }) {
 
   return (
     <div className="max-w-7xl mx-auto py-8 px-4 sm:px-6 lg:px-8">
-      <button type="button" onClick={onBack} className="btn-ghost -ml-2 mb-6 text-xs">
+      <button
+        type="button"
+        onClick={async () => {
+          if (hasDirtyEditor) {
+            const ok = await confirm({
+              title: 'Leave with unsaved edits?',
+              message: 'One or more section editors have unsaved text. Save first or discard changes?',
+              confirmLabel: 'Leave anyway',
+              danger: true,
+            });
+            if (!ok) return;
+          }
+          onBack();
+        }}
+        className="btn-ghost -ml-2 mb-6 text-xs print:hidden"
+      >
         <ArrowLeft className="w-4 h-4" aria-hidden="true" />
         <span>Back to RFP Tracker</span>
       </button>
 
-      <RFPHeader
-        rfp={rfp}
-        sectionCount={sections.length}
-        busy={{ isExporting, isClassifying, batchGenerating }}
-        batchProgress={batchProgress}
-        onEditDetails={openEditDetails}
-        onExport={handleExport}
-        onGenerateAll={handleGenerateAll}
-        onClassify={handleClassify}
-      />
+      <div className="print:hidden">
+        <RFPHeader
+          rfp={rfp}
+          sectionCount={sections.length}
+          busy={{ isExporting, isClassifying, batchGenerating }}
+          batchProgress={batchProgress}
+          onEditDetails={openEditDetails}
+          onExport={handleExport}
+          onGenerateAll={handleGenerateAll}
+          onClassify={handleClassify}
+        />
 
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between border-b border-border mb-6 gap-2">
+        <div className="mb-6 -mt-2 flex flex-wrap items-center justify-between gap-3 text-xs border-b border-border pb-3">
+          <div className="flex flex-wrap items-center gap-4">
+            <label className="inline-flex items-center gap-2 text-ink-muted cursor-pointer">
+              <input
+                type="checkbox"
+                disabled={!canEditBid}
+                checked={Boolean(rfp.local_only)}
+                onChange={handleToggleLocalOnly}
+                className="rounded border-border-strong text-accent focus:ring-accent"
+              />
+              <Shield className="w-3.5 h-3.5 text-ink-muted" aria-hidden="true" />
+              <span>Local models only (NDA lock — block cloud LLMs)</span>
+            </label>
+            <span className="text-ink-muted">
+              Approval:{' '}
+              <strong className="text-ink capitalize">{(rfp.approval_status || 'draft').replace('_', ' ')}</strong>
+            </span>
+          </div>
+          <div className="flex flex-wrap items-center gap-4">
+            {canEditBid && rfp.hubspot_deal_id && (
+              <button type="button" onClick={handleSyncHubSpot} disabled={syncingHubSpot} className="inline-flex items-center gap-1.5 font-semibold text-accent underline underline-offset-2">
+                <RefreshCw className={`w-3.5 h-3.5 ${syncingHubSpot ? 'animate-spin' : ''}`} aria-hidden="true" />
+                <span>{syncingHubSpot ? 'Reading HubSpot…' : `Read HubSpot (#${rfp.hubspot_deal_id})`}</span>
+              </button>
+            )}
+            {canEditBid && rfp.salesforce_opportunity_id && (
+              <button type="button" onClick={handleSyncSalesforce} disabled={syncingSalesforce} className="inline-flex items-center gap-1.5 font-semibold text-accent underline underline-offset-2">
+                <RefreshCw className={`w-3.5 h-3.5 ${syncingSalesforce ? 'animate-spin' : ''}`} aria-hidden="true" />
+                <span>{syncingSalesforce ? 'Reading Salesforce…' : `Read Salesforce (${rfp.salesforce_opportunity_id})`}</span>
+              </button>
+            )}
+            {canEditBid && ['won', 'lost'].includes((rfp.status || '').toLowerCase()) && (
+              <button type="button" onClick={handleArchiveToKB} disabled={archiving} className="inline-flex items-center gap-1.5 font-semibold text-accent underline underline-offset-2">
+                <Archive className="w-3.5 h-3.5" aria-hidden="true" />
+                <span>{archiving ? 'Archiving…' : 'Archive to Knowledge Base'}</span>
+              </button>
+            )}
+          </div>
+        </div>
+      </div>
+
+      <div className="flex flex-col sm:flex-row sm:items-center justify-between border-b border-border mb-6 gap-2 print:hidden">
         <div role="tablist" aria-label="RFP views" className="flex gap-1 overflow-x-auto">
           {tabs.map((t) => {
             const Icon = t.icon;
             const active = mainViewTab === t.id;
             return (
-              <button key={t.id} type="button" role="tab" aria-selected={active} onClick={() => setMainViewTab(t.id)} className={`tab -mb-px flex items-center gap-2 ${active ? 'tab-active' : ''}`}>
+              <button key={t.id} type="button" role="tab" aria-selected={active} onClick={() => handleTabChange(t.id)} className={`tab -mb-px flex items-center gap-2 ${active ? 'tab-active' : ''}`}>
                 <Icon className="w-4 h-4" aria-hidden="true" />
                 <span>{t.label}</span>
               </button>
@@ -536,8 +836,8 @@ export default function RFPDetail({ rfpId, onBack }) {
         )}
       </div>
 
-      {rfp.final_doc_link && (
-        <div className="card mb-6 border-l-4 border-l-accent p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+      {rfp.final_doc_link && /^https?:\/\//i.test(rfp.final_doc_link) && (
+        <div className="card mb-6 border-l-4 border-l-accent p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4 print:hidden">
           <div className="flex items-start gap-3 min-w-0">
             <div className="w-10 h-10 rounded bg-accent-soft text-accent flex items-center justify-center flex-shrink-0">
               <FileText className="w-5 h-5" aria-hidden="true" />
@@ -567,7 +867,60 @@ export default function RFPDetail({ rfpId, onBack }) {
 
       {mainViewTab === 'sections' && (
         <>
-          <OutcomePanel selection={outcomeSelection} onSelect={setOutcomeSelection} feedback={outcomeFeedback} onFeedbackChange={setOutcomeFeedback} saving={isSavingOutcome} onSave={handleSaveOutcome} />
+          {(learningsData.learnings?.length > 0 || learningsData.suppressed_noise_count > 0 || learningsData.tov_exemplars?.length > 0) && (
+            <section aria-label="Lessons from past bids" className="mb-6 border-l-2 border-accent pl-4 py-1 space-y-1.5 text-xs">
+              <div className="flex flex-wrap items-baseline justify-between gap-2">
+                <p className="font-semibold text-ink">
+                  Learning applied from past bids
+                </p>
+                {learningsData.suppressed_noise_count > 0 && (
+                  <span className="text-ink-muted font-mono">
+                    {learningsData.suppressed_noise_count} price/incumbent/noise loss{learningsData.suppressed_noise_count === 1 ? '' : 'es'} ignored
+                  </span>
+                )}
+              </div>
+              {learningsData.learnings?.length > 0 && (
+                <ul className="space-y-1 list-disc pl-4 text-ink-muted m-0">
+                  {learningsData.learnings.map((ln) => (
+                    <li key={ln.rfp_id}>
+                      <span className="font-semibold text-ink">
+                        {ln.client_name} ({ln.outcome}):
+                      </span>{' '}
+                      {ln.takeaway}
+                    </li>
+                  ))}
+                </ul>
+              )}
+              {learningsData.tov_exemplars?.length > 0 && (
+                <p className="text-ink-muted">
+                  Tone exemplars from won bids: {learningsData.tov_exemplars.map((e) => e.title).join(', ')}.{' '}
+                  <a href="#/voice" className="text-accent underline underline-offset-2">
+                    Manage in Brand voice
+                  </a>
+                </p>
+              )}
+            </section>
+          )}
+
+          {(rfp.status || 'draft') !== 'draft' && (
+            <OutcomePanel
+              selection={outcomeSelection}
+              onSelect={setOutcomeSelection}
+              feedback={outcomeFeedback}
+              onFeedbackChange={(txt) => {
+                setOutcomeFeedback(txt);
+                setFeedbackCategory('');
+              }}
+              feedbackCategory={feedbackCategory}
+              onFeedbackCategoryChange={setFeedbackCategory}
+              learningNote={learningNote}
+              onLearningNoteChange={setLearningNote}
+              excludeFromLearning={excludeFromLearning}
+              onExcludeChange={setExcludeFromLearning}
+              saving={isSavingOutcome}
+              onSave={handleSaveOutcome}
+            />
+          )}
 
           <OpenQuestionsRibbon
             questions={unresolved}
@@ -664,6 +1017,7 @@ export default function RFPDetail({ rfpId, onBack }) {
                       notesExpanded: Boolean(notesExpanded[section.id]),
                       noteInput: noteInputs[section.id],
                       resolutionInputs,
+                      pinnedHint: pinnedHints[section.id] || null,
                     }}
                     actions={sectionActions}
                   />
@@ -671,16 +1025,90 @@ export default function RFPDetail({ rfpId, onBack }) {
               })
             )}
           </div>
+
+          {(rfp.status || 'draft') === 'draft' && (
+            <div className="mt-8">
+              <OutcomePanel
+                selection={outcomeSelection}
+                onSelect={setOutcomeSelection}
+                feedback={outcomeFeedback}
+                onFeedbackChange={(txt) => {
+                  setOutcomeFeedback(txt);
+                  setFeedbackCategory('');
+                }}
+                feedbackCategory={feedbackCategory}
+                onFeedbackCategoryChange={setFeedbackCategory}
+                learningNote={learningNote}
+                onLearningNoteChange={setLearningNote}
+                excludeFromLearning={excludeFromLearning}
+                onExcludeChange={setExcludeFromLearning}
+                saving={isSavingOutcome}
+                onSave={handleSaveOutcome}
+              />
+            </div>
+          )}
         </>
+      )}
+
+      {mainViewTab === 'pricing' && (
+        <RFPPricingBuilder
+          rfpId={rfp.id}
+          canEdit={canEditBid}
+          rfpValue={rfp.value}
+          onSyncBidValue={async (netVal) => {
+            await run(
+              async () => {
+                await api.updateRFP(rfp.id, { value: netVal });
+                setRfp((prev) => ({ ...prev, value: netVal }));
+              },
+              { success: `Bid value updated to £${Number(netVal).toLocaleString('en-GB', { minimumFractionDigits: 2 })}.`, failure: 'Could not update bid value.' }
+            );
+          }}
+          onApplied={async () => {
+            await refresh();
+          }}
+        />
+      )}
+
+      {mainViewTab === 'assessment' && (
+        <BriefAssessmentPanel
+          rfp={rfp}
+          canRun={canEditBid}
+          onJump={(sectionId, secReport) => {
+            if (secReport && (secReport.rewrite_hint || secReport.missing_proof?.length)) {
+              setPinnedHints(sectionId, { rewrite_hint: secReport.rewrite_hint, missing_proof: secReport.missing_proof || [] });
+              setViewMode(sectionId, 'editor');
+            }
+            setMainViewTab('sections');
+            setTimeout(() => scrollToSection(sectionId), 80);
+          }}
+        />
+      )}
+
+      {mainViewTab === 'review' && (
+        <ReviewApprovalPanel
+          rfp={rfp}
+          sections={sorted}
+          userRole={userRole}
+          onRFPUpdated={(updated) => setRfp((prev) => ({ ...prev, ...updated }))}
+        />
       )}
 
       {mainViewTab === 'full-document' && (
         <FullDocumentView
           rfp={rfp}
           sections={sections}
+          branding={branding}
+          isDark={isDark}
+          readiness={readiness}
+          onSyncPricing={handleSyncPricingSection}
+          syncingPricing={syncingPricing}
           copied={copiedFullDoc}
           onCopy={copyFullDocument}
           onExport={handleExport}
+          onDownloadDocx={() => handleDownloadFile('docx')}
+          onDownloadPdf={(opts) => handleDownloadFile('pdf', opts)}
+          downloadingFormat={downloadingFormat}
           exporting={isExporting}
           inline={inline}
           onStartInline={(sec) => {

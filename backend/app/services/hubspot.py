@@ -1,118 +1,117 @@
-"""HubSpot CRM Integration Service.
+"""HubSpot CRM Read-Only Integration Service.
 
-Provides:
-1. Deal Stage Mapping between RFP Responder lifecycle and HubSpot Deals pipeline.
-2. Search & Link Deal by Client Name / Domain.
-3. Deal Status Sync (Proposal in Progress, Proposal Sent, Closed Won, Closed Lost).
-4. Google Doc URL & Proposal Value Attachment to HubSpot Deal Properties / Engagements.
+Strictly READ-ONLY (HTTP GET only). Never creates, updates, deletes, or modifies
+any HubSpot deal, contact, or company record.
 """
 
 import json
 import logging
+import os
+import re
 import sqlite3
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict
 import urllib.error
 import urllib.request
 
+from app.services.crypto import decrypt_secret
+from app.services.llm import _SAFE_OPENER
+
 logger = logging.getLogger(__name__)
 
-# Canonical mapping from RFP Responder statuses to standard HubSpot Deal Stages
-RFP_TO_HUBSPOT_STAGE_MAP: Dict[str, str] = {
-    "draft": "decisionmakerboughtin",     # In Progress / Drafting Proposal
-    "pending": "decisionmakerboughtin",   # Proposal Drafting / Internal Review
-    "submitted": "presentationscheduled", # Proposal Delivered / Sent to Client
-    "won": "closedwon",                   # Contract Awarded / Closed Won
-    "lost": "closedlost",                 # Closed Lost
-    "no decision": "closedlost",          # Shelved / Cancelled Tender
-}
+_DEAL_ID_RE = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
 
 
 def get_hubspot_config(conn: sqlite3.Connection) -> Dict[str, str]:
-    """Fetch HubSpot configuration from settings singleton."""
-    cur = conn.execute("SELECT hubspot_api_key, hubspot_portal_id FROM settings WHERE id = 1;")
-    row = cur.fetchone()
-    if not row:
-        return {"api_key": "", "portal_id": ""}
+    """Fetch HubSpot read-only configuration (env vars override SQLite settings)."""
+    env_key = os.environ.get("HUBSPOT_API_KEY", "").strip()
+    env_portal = os.environ.get("HUBSPOT_PORTAL_ID", "").strip()
+    row = conn.execute("SELECT hubspot_api_key, hubspot_portal_id FROM settings WHERE id = 1;").fetchone()
+    db_key = decrypt_secret(row["hubspot_api_key"] or "") if row else ""
+    db_portal = (row["hubspot_portal_id"] or "") if row else ""
     return {
-        "api_key": row["hubspot_api_key"] or "",
-        "portal_id": row["hubspot_portal_id"] or "",
+        "api_key": env_key or db_key,
+        "portal_id": env_portal or db_portal,
     }
 
 
-def sync_rfp_to_hubspot_deal(
+def fetch_hubspot_deal(
     conn: sqlite3.Connection,
-    rfp_id: int,
+    deal_id: str,
+    *,
+    dry_run: bool = False,
 ) -> Dict[str, Any]:
-    """Sync RFP status, estimated value, and final Google Doc link to HubSpot CRM Deal.
-    
-    If hubspot_api_key is not configured or in mock/offline environment, returns a simulated
-    successful sync payload for validation without throwing network errors.
+    """Fetch a read-only snapshot of a HubSpot deal via HTTP GET.
+
+    If no live HUBSPOT_API_KEY is configured or dry_run=True, returns a clearly
+    labelled dry-run preview without making any outbound network call.
     """
-    cur = conn.execute("SELECT * FROM rfps WHERE id = ?;", (rfp_id,))
-    rfp = cur.fetchone()
-    if not rfp:
-        raise ValueError(f"RFP #{rfp_id} not found")
-
-    deal_id = rfp["hubspot_deal_id"]
-    if not deal_id:
+    clean_id = (deal_id or "").strip()
+    if not clean_id or not _DEAL_ID_RE.fullmatch(clean_id):
         return {
-            "synced": False,
-            "reason": "No hubspot_deal_id associated with this RFP.",
-            "deal_id": None,
+            "ok": False,
+            "provider": "hubspot",
+            "read_only": True,
+            "http_method": "GET",
+            "reason": "Invalid hubspot_deal_id format.",
+            "deal_id": clean_id,
         }
 
-    config = get_hubspot_config(conn)
-    api_key = config.get("api_key", "").strip()
+    url = (
+        f"https://api.hubapi.com/crm/v3/objects/deals/{clean_id}"
+        "?properties=dealname,dealstage,amount,closedate"
+    )
+    cfg = get_hubspot_config(conn)
+    api_key = cfg.get("api_key", "").strip()
 
-    status_str = (rfp["status"] or "draft").lower().strip()
-    target_stage = RFP_TO_HUBSPOT_STAGE_MAP.get(status_str, "decisionmakerboughtin")
-
-    properties = {
-        "dealstage": target_stage,
-    }
-    if rfp["value"] is not None:
-        properties["amount"] = str(rfp["value"])
-    if rfp["final_doc_link"]:
-        properties["proposal_document_url"] = rfp["final_doc_link"]
-    if rfp["outcome_feedback"]:
-        properties["closed_lost_reason" if status_str == "lost" else "description"] = rfp["outcome_feedback"]
-
-    # If no live API key, simulate success
-    if not api_key:
+    if dry_run or not api_key:
         return {
-            "synced": True,
-            "mode": "mock_simulated",
-            "deal_id": deal_id,
-            "updated_properties": properties,
-            "message": f"Simulated HubSpot sync: Deal #{deal_id} mapped to stage '{target_stage}'.",
+            "ok": True,
+            "provider": "hubspot",
+            "read_only": True,
+            "http_method": "GET",
+            "mode": "dry_run",
+            "deal_id": clean_id,
+            "endpoint": url,
+            "snapshot": {
+                "deal_name": f"Sample HubSpot Deal #{clean_id}",
+                "stage": "presentationscheduled",
+                "value_gbp": None,
+                "close_date": None,
+            },
+            "reason": "Dry-run preview (read-only GET; no live token configured or dry_run=true).",
         }
 
-    # Live API Call to HubSpot CRM v3 API
-    url = f"https://api.hubapi.com/crm/v3/objects/deals/{deal_id}"
     req = urllib.request.Request(
         url,
-        data=json.dumps({"properties": properties}).encode("utf-8"),
         headers={
             "Authorization": f"Bearer {api_key}",
-            "Content-Type": "application/json",
+            "Accept": "application/json",
         },
-        method="PATCH",
+        method="GET",
     )
-
     try:
-        with urllib.request.urlopen(req, timeout=10) as resp:
-            resp_data = json.loads(resp.read().decode("utf-8"))
+        with _SAFE_OPENER.open(req, timeout=10.0) as resp:
+            body = json.loads(resp.read().decode("utf-8"))
+            props = body.get("properties") or {}
+            amt = props.get("amount")
             return {
-                "synced": True,
+                "ok": True,
+                "provider": "hubspot",
+                "read_only": True,
+                "http_method": "GET",
                 "mode": "live",
-                "deal_id": deal_id,
-                "hubspot_response": resp_data,
+                "deal_id": clean_id,
+                "snapshot": {
+                    "deal_name": props.get("dealname") or "",
+                    "stage": props.get("dealstage") or "",
+                    "value_gbp": float(amt) if amt not in (None, "") else None,
+                    "close_date": (props.get("closedate") or "")[:10] or None,
+                },
             }
-    except Exception as exc:
-        logger.warning("HubSpot API sync failed for deal %s: %s", deal_id, exc)
-        return {
-            "synced": False,
-            "mode": "live_failed",
-            "deal_id": deal_id,
-            "error": str(exc),
-        }
+    except urllib.error.HTTPError as exc:
+        detail = exc.read().decode("utf-8", errors="replace")[:300]
+        logger.warning("HubSpot read-only GET failed for deal %s (%s): %s", clean_id, exc.code, detail)
+        return {"ok": False, "provider": "hubspot", "read_only": True, "mode": "live", "deal_id": clean_id, "reason": f"HTTP {exc.code}"}
+    except (urllib.error.URLError, TimeoutError, OSError, ValueError) as exc:
+        logger.warning("HubSpot read-only GET error for deal %s: %s", clean_id, exc)
+        return {"ok": False, "provider": "hubspot", "read_only": True, "mode": "live", "deal_id": clean_id, "reason": str(exc)}

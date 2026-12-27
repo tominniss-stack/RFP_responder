@@ -1,0 +1,51 @@
+# Render Blueprint — single-container app + persistent disk for SQLite & uploads.
+# Docs: https://render.com/docs/blueprint-spec
+services:
+  - type: web
+    name: rfp-response-assistant
+    runtime: docker
+    dockerfilePath: ./Dockerfile
+    plan: starter
+    region: frankfurt
+    healthCheckPath: /api/health
+    disk:
+      name: rfp-data
+      mountPath: /data
+      sizeGB: 10
+    envVars:
+      - key: APP_ENV
+        value: production
+      - key: SERVE_FRONTEND
+        value: "1"
+      - key: DATA_DIR
+        value: /data
+      - key: AUTH_MODE
+        value: local
+      - key: TRUST_PROXY
+        value: "1"
+      - key: COOKIE_SECURE
+        value: "true"
+      - key: REQUIRE_APPROVAL_TO_EXPORT
+        value: "1"
+      # Generate a Fernet key and store in Render Dashboard (never commit keys):
+      # python3 -c "import base64,os; print(base64.urlsafe_b64encode(os.urandom(32)).decode())"
+      - key: ENCRYPTION_KEY
+        sync: false
+      # One-time setup token for creating the first administrator (copy it from the Render Dashboard).
+      - key: BOOTSTRAP_TOKEN
+        generateValue: true
+      - key: MOCK_LLM
+        value: "0"
+      # Optional secrets — enter in the Render Dashboard (never commit keys):
+      - key: GEMINI_API_KEY
+        sync: false
+      - key: ANTHROPIC_API_KEY
+        sync: false
+      - key: GROQ_API_KEY
+        sync: false
+      - key: HUBSPOT_API_KEY
+        sync: false
+      - key: SALESFORCE_INSTANCE_URL
+        sync: false
+      - key: SALESFORCE_ACCESS_TOKEN
+        sync: false

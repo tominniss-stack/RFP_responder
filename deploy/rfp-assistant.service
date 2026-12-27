@@ -1,0 +1,33 @@
+# systemd unit for bare-metal / Linux VM installations (no Docker).
+# Install:
+#   sudo useradd --system --home /opt/rfp-assistant --shell /usr/sbin/nologin rfpapp
+#   sudo mkdir -p /var/lib/rfp-assistant/{uploads,logs,chromadb} /etc/rfp-assistant
+#   sudo chown -R rfpapp:rfpapp /var/lib/rfp-assistant
+#   sudo cp deploy/rfp-assistant.service /etc/systemd/system/
+#   sudo systemctl daemon-reload && sudo systemctl enable --now rfp-assistant
+[Unit]
+Description=RFP Response Assistant (FastAPI + SPA)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=rfpapp
+Group=rfpapp
+WorkingDirectory=/opt/rfp-assistant/backend
+EnvironmentFile=/etc/rfp-assistant/rfp-assistant.env
+ExecStart=/opt/rfp-assistant/backend/.venv/bin/python -m uvicorn app.main:app --host 127.0.0.1 --port 8080
+Restart=on-failure
+RestartSec=5
+
+# Security hardening
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths=/var/lib/rfp-assistant
+CapabilityBoundingSet=
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+
+[Install]
+WantedBy=multi-user.target

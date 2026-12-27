@@ -1,0 +1,349 @@
+"""Authentication, user management, SSO status, and audit log API routes."""
+
+import hmac
+import os
+import sqlite3
+from typing import List
+
+from fastapi import APIRouter, Depends, HTTPException, Request, Response, status
+
+from app.database import get_db
+from app.schemas import (
+    AuditLogEntry,
+    AuthBootstrapRequest,
+    AuthLoginRequest,
+    AuthStatusResponse,
+    UserCreateRequest,
+    UserResponse,
+)
+from app.services.auth import (
+    SESSION_COOKIE_NAME,
+    SESSION_TTL_SECONDS,
+    Principal,
+    create_session,
+    delete_session,
+    get_auth_mode,
+    get_current_principal,
+    get_provider_label,
+    get_sso_config,
+    hash_password,
+    is_sso_configured,
+    lookup_session,
+    record_audit_event,
+    release_login_attempt,
+    require_roles,
+    reserve_login_attempt,
+    verify_password,
+)
+from app.services.crypto import encryption_enabled
+
+router = APIRouter(prefix="/auth", tags=["Auth & Security"])
+
+
+_DUMMY_SCRYPT_HASH = hash_password("timing-equaliser-never-matches-any-account")
+
+
+def _is_production() -> bool:
+    return os.environ.get("APP_ENV", os.environ.get("ENV", "")).strip().lower() == "production"
+
+
+def _bootstrap_token_required() -> bool:
+    """First-run admin creation needs BOOTSTRAP_TOKEN when one is set, and always in production."""
+    return bool(os.environ.get("BOOTSTRAP_TOKEN", "").strip()) or _is_production()
+
+
+def _check_bootstrap_token(supplied: str) -> None:
+    expected = os.environ.get("BOOTSTRAP_TOKEN", "").strip()
+    if not expected:
+        if _is_production():
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Set BOOTSTRAP_TOKEN on the server to create the first administrator in production.",
+            )
+        return
+    if len(expected) < 16:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="BOOTSTRAP_TOKEN on the server is too short; use at least 16 random characters.",
+        )
+    if not hmac.compare_digest((supplied or "").strip().encode("utf-8"), expected.encode("utf-8")):
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Invalid setup token.")
+
+
+def _client_ip(request: Request) -> str:
+    if os.environ.get("TRUST_PROXY", "").strip().lower() in ("1", "true", "yes"):
+        xff = request.headers.get("x-forwarded-for", "").strip()
+        if xff:
+            parts = [p.strip() for p in xff.split(",") if p.strip()]
+            if parts:
+                try:
+                    hops = max(1, int(os.environ.get("TRUST_PROXY_HOPS", "1")))
+                except ValueError:
+                    hops = 1
+                return parts[-min(len(parts), hops)]
+    return request.client.host if request.client else "unknown"
+
+
+def _cookie_flags() -> dict:
+    is_prod = os.environ.get("APP_ENV", os.environ.get("ENV", "")).strip().lower() == "production"
+    default_secure = "true" if is_prod else "false"
+    secure_cookie = os.environ.get("COOKIE_SECURE", default_secure).lower() in ("1", "true", "yes")
+    samesite = os.environ.get("COOKIE_SAMESITE", "lax").strip().lower()
+    if samesite not in ("lax", "strict", "none"):
+        samesite = "lax"
+    # Browsers reject SameSite=None without Secure; fail safe to lax if misconfigured
+    if samesite == "none" and not secure_cookie:
+        samesite = "lax"
+    return {"httponly": True, "samesite": samesite, "secure": secure_cookie, "path": "/"}
+
+
+def _set_session_cookie(response: Response, token: str) -> None:
+    response.set_cookie(
+        key=SESSION_COOKIE_NAME,
+        value=token,
+        max_age=SESSION_TTL_SECONDS,
+        **_cookie_flags(),
+    )
+
+
+@router.get("/status", response_model=AuthStatusResponse)
+def auth_status(request: Request, conn: sqlite3.Connection = Depends(get_db)):
+    """Return active auth mode, current session status, encryption status, and SSO hints."""
+    mode = get_auth_mode()
+    user_count = conn.execute("SELECT COUNT(*) FROM users;").fetchone()[0]
+    needs_bootstrap = mode == "local" and user_count == 0
+    sso_cfg = get_sso_config(mode)
+
+    authenticated = False
+    user_payload = None
+
+    if mode == "disabled":
+        authenticated = True
+        user_payload = {
+            "id": None,
+            "email": "local-operator",
+            "full_name": "Local Operator",
+            "role": "admin",
+            "provider": "disabled",
+        }
+    elif mode == "local":
+        raw_token = request.cookies.get(SESSION_COOKIE_NAME, "")
+        principal = lookup_session(conn, raw_token)
+        if principal:
+            authenticated = True
+            user_payload = principal.to_dict()
+    else:
+        auth_header = request.headers.get("Authorization", "")
+        if auth_header.lower().startswith("bearer "):
+            try:
+                principal = get_current_principal(request, conn)
+                authenticated = True
+                user_payload = principal.to_dict()
+            except HTTPException:
+                authenticated = False
+
+    return {
+        "auth_mode": mode,
+        "provider_label": get_provider_label(mode),
+        "authenticated": authenticated,
+        "needs_bootstrap": needs_bootstrap,
+        "bootstrap_token_required": needs_bootstrap and _bootstrap_token_required(),
+        "sso_configured": is_sso_configured(mode),
+        "sso_issuer": sso_cfg["issuer"] if sso_cfg else "",
+        "encryption_enabled": encryption_enabled(),
+        "user": user_payload,
+    }
+
+
+@router.post("/bootstrap", status_code=status.HTTP_201_CREATED)
+def bootstrap_admin(
+    payload: AuthBootstrapRequest,
+    response: Response,
+    conn: sqlite3.Connection = Depends(get_db),
+):
+    """Create the initial administrator account when AUTH_MODE=local and no users exist."""
+    if get_auth_mode() != "local":
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Bootstrap is only available when AUTH_MODE=local.",
+        )
+    # Without this, whoever reaches a freshly deployed instance first becomes its administrator.
+    _check_bootstrap_token(payload.bootstrap_token)
+    email = payload.email.strip().lower()
+    pw_hash = hash_password(payload.password)
+    conn.commit()
+    try:
+        conn.execute("BEGIN IMMEDIATE;")
+        user_count = conn.execute("SELECT COUNT(*) FROM users;").fetchone()[0]
+        if user_count > 0:
+            conn.rollback()
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail="An administrator account already exists.",
+            )
+        cur = conn.execute(
+            """
+            INSERT INTO users (email, full_name, password_hash, role, provider)
+            VALUES (?, ?, ?, 'admin', 'local');
+            """,
+            (email, payload.full_name.strip() or email, pw_hash),
+        )
+        user_id = cur.lastrowid
+        conn.commit()
+    except HTTPException:
+        raise
+    except Exception:
+        conn.rollback()
+        raise
+
+    token = create_session(conn, user_id)
+    _set_session_cookie(response, token)
+    principal = Principal(user_id=user_id, email=email, full_name=payload.full_name.strip() or email, role="admin", provider="local")
+    record_audit_event(conn, principal, "auth.bootstrap", "user", str(user_id), f"Initial admin {email} created")
+    return {"user": principal.to_dict()}
+
+
+@router.post("/login")
+def login(
+    payload: AuthLoginRequest,
+    request: Request,
+    response: Response,
+    conn: sqlite3.Connection = Depends(get_db),
+):
+    """Authenticate a local user and issue an HttpOnly session cookie."""
+    if get_auth_mode() != "local":
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Password login is only enabled when AUTH_MODE=local.",
+        )
+
+    ip = _client_ip(request)
+    email = payload.email.strip().lower()
+    reserved = reserve_login_attempt(ip, email, conn)
+    if reserved is None:
+        raise HTTPException(
+            status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+            detail="Too many failed login attempts. Please wait a few minutes and try again.",
+        )
+
+    row = conn.execute("SELECT * FROM users WHERE lower(email) = ?;", (email,)).fetchone()
+    pw_hash = (row["password_hash"] or "") if row else _DUMMY_SCRYPT_HASH
+    password_ok = verify_password(payload.password, pw_hash)
+    if not row or not password_ok:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Invalid email or password.",
+        )
+
+    release_login_attempt(ip, email, reserved, conn)
+    token = create_session(conn, row["id"])
+    _set_session_cookie(response, token)
+    principal = Principal(
+        user_id=row["id"],
+        email=row["email"],
+        full_name=row["full_name"] or "",
+        role=row["role"],
+        provider="local",
+    )
+    record_audit_event(conn, principal, "auth.login", "user", str(row["id"]), f"Signed in via local auth from {ip}")
+    return {"user": principal.to_dict()}
+
+
+@router.post("/logout")
+def logout(
+    request: Request,
+    response: Response,
+    conn: sqlite3.Connection = Depends(get_db),
+):
+    raw_token = request.cookies.get(SESSION_COOKIE_NAME, "")
+    principal = lookup_session(conn, raw_token) if raw_token else None
+    delete_session(conn, raw_token)
+    flags = _cookie_flags()
+    response.delete_cookie(
+        key=SESSION_COOKIE_NAME,
+        path=flags["path"],
+        secure=flags["secure"],
+        samesite=flags["samesite"],
+        httponly=flags["httponly"],
+    )
+    if principal:
+        record_audit_event(conn, principal, "auth.logout", "user", str(principal.user_id or ""), "Signed out")
+    return {"success": True}
+
+
+@router.get("/users", response_model=List[UserResponse])
+def list_users(
+    principal: Principal = Depends(require_roles("admin")),
+    conn: sqlite3.Connection = Depends(get_db),
+):
+    rows = conn.execute(
+        "SELECT id, email, full_name, role, provider, created_at FROM users ORDER BY id ASC;"
+    ).fetchall()
+    return [dict(r) for r in rows]
+
+
+@router.post("/users", response_model=UserResponse, status_code=status.HTTP_201_CREATED)
+def create_user(
+    payload: UserCreateRequest,
+    principal: Principal = Depends(require_roles("admin")),
+    conn: sqlite3.Connection = Depends(get_db),
+):
+    email = payload.email.strip().lower()
+    if conn.execute("SELECT 1 FROM users WHERE lower(email) = ?;", (email,)).fetchone():
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="A user with that email already exists.")
+    pw_hash = hash_password(payload.password) if payload.password else ""
+    cur = conn.execute(
+        """
+        INSERT INTO users (email, full_name, password_hash, role, provider)
+        VALUES (?, ?, ?, ?, 'local');
+        """,
+        (email, payload.full_name.strip() or email, pw_hash, payload.role),
+    )
+    user_id = cur.lastrowid
+    conn.commit()
+    record_audit_event(conn, principal, "auth.user_create", "user", str(user_id), f"Created {email} ({payload.role})")
+    row = conn.execute(
+        "SELECT id, email, full_name, role, provider, created_at FROM users WHERE id = ?;",
+        (user_id,),
+    ).fetchone()
+    return dict(row)
+
+
+@router.delete("/users/{user_id}", status_code=status.HTTP_204_NO_CONTENT)
+def delete_user(
+    user_id: int,
+    principal: Principal = Depends(require_roles("admin")),
+    conn: sqlite3.Connection = Depends(get_db),
+):
+    target = conn.execute("SELECT id, email, role FROM users WHERE id = ?;", (user_id,)).fetchone()
+    if not target:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="User not found.")
+    if target["role"] == "admin":
+        admin_count = conn.execute("SELECT COUNT(*) FROM users WHERE role = 'admin';").fetchone()[0]
+        if admin_count <= 1:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="Cannot delete the last administrator account.",
+            )
+    conn.execute("DELETE FROM users WHERE id = ?;", (user_id,))
+    conn.commit()
+    record_audit_event(conn, principal, "auth.user_delete", "user", str(user_id), f"Deleted {target['email']}")
+
+
+@router.get("/audit-log", response_model=List[AuditLogEntry])
+def get_audit_log(
+    limit: int = 100,
+    principal: Principal = Depends(require_roles("admin")),
+    conn: sqlite3.Connection = Depends(get_db),
+):
+    safe_limit = max(1, min(int(limit), 500))
+    rows = conn.execute(
+        """
+        SELECT id, actor_email, actor_role, action, target_type, target_id, summary, created_at
+        FROM audit_log
+        ORDER BY id DESC
+        LIMIT ?;
+        """,
+        (safe_limit,),
+    ).fetchall()
+    return [dict(r) for r in rows]

@@ -42,6 +42,7 @@ import tempfile
 import unittest
 import zipfile
 from pathlib import Path
+from unittest.mock import patch
 
 # Ensure backend and project root are in python path
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
@@ -349,7 +350,9 @@ class TestLLMClassificationSchemaValidation(unittest.TestCase):
         sections = [
             {"id": 101, "heading": "Rate Card", "original_text": "Senior Engineer £950/day."},
         ]
-        res = classify_rfp_sections(sections)
+        # No connection is passed, so force the mock engine rather than whatever the default database configures.
+        with patch.dict(os.environ, {"MOCK_LLM": "1"}):
+            res = classify_rfp_sections(sections)
         self.assertEqual(len(res), 1)
         item = res[0]
         self.assertEqual(item["section_id"], 101)

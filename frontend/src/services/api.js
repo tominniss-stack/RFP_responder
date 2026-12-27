@@ -5,7 +5,7 @@
  * expected to be served behind the same origin as the API.
  */
 
-const API_BASE = '/api';
+const API_BASE = (import.meta.env?.VITE_API_BASE_URL || '/api').replace(/\/$/, '');
 
 async function request(endpoint, options = {}) {
   const url = `${API_BASE}${endpoint}`;
@@ -20,6 +20,7 @@ async function request(endpoint, options = {}) {
   }
 
   const config = {
+    credentials: 'include',
     ...options,
     headers,
   };
@@ -70,6 +71,40 @@ export const api = {
     method: 'PUT',
     body: settingsData,
   }),
+  listProviderModels: (payload) => request('/settings/models', {
+    method: 'POST',
+    body: payload,
+  }),
+  exportConfigBundle: (params = {}) => {
+    const qs = new URLSearchParams();
+    if (params.include_pricing === false) qs.append('include_pricing', 'false');
+    if (params.include_boilerplate === false) qs.append('include_boilerplate', 'false');
+    const suffix = qs.toString() ? `?${qs.toString()}` : '';
+    return request(`/settings/bundle${suffix}`);
+  },
+  importConfigBundle: (bundle, preview = true) => request('/settings/bundle', {
+    method: 'POST',
+    body: { bundle, preview },
+  }),
+
+  // --- Auth, SSO, RBAC & Audit ---
+  getAuthStatus: () => request('/auth/status'),
+  bootstrapAdmin: (payload) => request('/auth/bootstrap', {
+    method: 'POST',
+    body: payload,
+  }),
+  login: (payload) => request('/auth/login', {
+    method: 'POST',
+    body: payload,
+  }),
+  logout: () => request('/auth/logout', { method: 'POST' }),
+  getUsers: () => request('/auth/users'),
+  createUser: (payload) => request('/auth/users', {
+    method: 'POST',
+    body: payload,
+  }),
+  deleteUser: (id) => request(`/auth/users/${id}`, { method: 'DELETE' }),
+  getAuditLog: (limit = 100) => request(`/auth/audit-log?limit=${limit}`),
 
   // --- Services Management (F04) ---
   getServices: () => request('/services'),
@@ -154,10 +189,100 @@ export const api = {
     body: options,
   }),
 
-  // --- Google Docs Export (F23, F24) ---
-  exportToGoogleDocs: (rfpId) => request(`/rfps/${rfpId}/export`, {
+  // --- Google Docs & Word Export (F23, F24) ---
+  exportToGoogleDocs: (rfpId, options = {}) => request(`/rfps/${rfpId}/export`, {
+    method: 'POST',
+    body: options,
+  }),
+  getDocxExportUrl: (rfpId) => `${API_BASE}/rfps/${rfpId}/export/docx`,
+  getPdfExportUrl: (rfpId) => `${API_BASE}/rfps/${rfpId}/export/pdf`,
+  getExportReadiness: (rfpId) => request(`/rfps/${rfpId}/export/readiness`),
+  downloadExportFile: async (rfpId, format, options = {}) => {
+    const ext = format === 'pdf' ? 'pdf' : 'docx';
+    const qs = new URLSearchParams();
+    if (ext === 'pdf' && options.draftWatermark) qs.append('draft_watermark', 'true');
+    if (ext === 'pdf' && options.stripMarkers) qs.append('strip_markers', 'true');
+    const suffix = qs.toString() ? `?${qs.toString()}` : '';
+    const response = await fetch(`${API_BASE}/rfps/${rfpId}/export/${ext}${suffix}`, {
+      method: 'GET',
+      credentials: 'include',
+    });
+    if (!response.ok) {
+      let msg = `Download failed (HTTP ${response.status})`;
+      try {
+        const data = await response.json();
+        if (data?.detail) msg = data.detail;
+      } catch {
+        // leave default
+      }
+      throw new Error(msg);
+    }
+    const cd = response.headers.get('content-disposition') || '';
+    const match = cd.match(/filename="([^"]+)"/i);
+    const filename = match ? match[1] : `proposal-${rfpId}.${ext}`;
+    const blob = await response.blob();
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = filename;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    URL.revokeObjectURL(url);
+    return filename;
+  },
+  getCRMProviders: () => request('/crm/providers'),
+  fetchCRMDeal: (provider, externalId, { dryRun = false } = {}) =>
+    request(`/crm/deals/${encodeURIComponent(provider)}/${encodeURIComponent(externalId)}${dryRun ? '?dry_run=true' : ''}`),
+
+  // --- Self-Improving Learning & TOV ---
+  getRFPLearnings: (rfpId) => request(`/rfps/${rfpId}/learnings`),
+  getLearningOverview: () => request('/learning/overview'),
+
+  // --- Brief Compliance Assessment ---
+  getAssessment: (rfpId) => request(`/rfps/${rfpId}/assessment`),
+  runAssessment: (rfpId) => request(`/rfps/${rfpId}/assess`, { method: 'POST' }),
+
+  // --- Review Comments & Approval Workflow ---
+  getComments: (rfpId) => request(`/rfps/${rfpId}/comments`),
+  createComment: (rfpId, payload) => request(`/rfps/${rfpId}/comments`, {
+    method: 'POST',
+    body: payload,
+  }),
+  updateCommentStatus: (rfpId, commentId, status) => request(`/rfps/${rfpId}/comments/${commentId}`, {
+    method: 'PATCH',
+    body: { status },
+  }),
+  deleteComment: (rfpId, commentId) => request(`/rfps/${rfpId}/comments/${commentId}`, {
+    method: 'DELETE',
+  }),
+  setApproval: (rfpId, payload) => request(`/rfps/${rfpId}/approval`, {
+    method: 'POST',
+    body: payload,
+  }),
+
+  // --- Case-by-Case RFP Pricing & Discount Builder ---
+  getRFPPricing: (rfpId) => request(`/rfps/${rfpId}/pricing`),
+  syncRFPPricingMaster: (rfpId) => request(`/rfps/${rfpId}/pricing/sync-master`, { method: 'POST' }),
+  addRFPPriceLine: (rfpId, payload) => request(`/rfps/${rfpId}/pricing/lines`, {
+    method: 'POST',
+    body: payload,
+  }),
+  updateRFPPriceLine: (rfpId, lineId, payload) => request(`/rfps/${rfpId}/pricing/lines/${lineId}`, {
+    method: 'PUT',
+    body: payload,
+  }),
+  deleteRFPPriceLine: (rfpId, lineId) => request(`/rfps/${rfpId}/pricing/lines/${lineId}`, {
+    method: 'DELETE',
+  }),
+  updateRFPPricingSettings: (rfpId, payload) => request(`/rfps/${rfpId}/pricing/settings`, {
+    method: 'PUT',
+    body: payload,
+  }),
+  applyRFPPricingToSection: (rfpId) => request(`/rfps/${rfpId}/pricing/apply-to-section`, {
     method: 'POST',
   }),
+  archiveRFPToKB: (rfpId) => request(`/rfps/${rfpId}/archive-to-kb`, { method: 'POST' }),
 
   // --- Knowledge Base & RAG (F11, F12, F13, F16) ---
   getKBDocuments: (filters = {}) => {
@@ -180,6 +305,10 @@ export const api = {
   }),
   deleteKBDocument: (id) => request(`/kb/${id}`, {
     method: 'DELETE',
+  }),
+  uploadKBDocument: (formData) => request('/kb/upload', {
+    method: 'POST',
+    body: formData,
   }),
   seedKBDocuments: () => request('/kb/seed', { method: 'POST' }),
 

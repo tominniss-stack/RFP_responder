@@ -225,7 +225,7 @@ class TestMultiProviderLLMClient(unittest.TestCase):
         for k in required_keys:
             self.assertIn(k, item)
 
-    @patch("urllib.request.urlopen")
+    @patch("app.services.llm._SAFE_OPENER.open")
     def test_14_claude_api_dispatch_mocked(self, mock_urlopen):
         """Verifies Anthropic API dispatch formats request and extracts content."""
         from app.services.llm import call_claude_api
@@ -238,7 +238,7 @@ class TestMultiProviderLLMClient(unittest.TestCase):
         res = call_claude_api("sk-ant-testkey", "claude-3-5-sonnet", "Classify this", "System prompt")
         self.assertIn("boilerplate", res)
 
-    @patch("urllib.request.urlopen")
+    @patch("app.services.llm._SAFE_OPENER.open")
     def test_15_gemini_api_dispatch_mocked(self, mock_urlopen):
         """Verifies Google Gemini generateContent payload and response parsing."""
         from app.services.llm import call_gemini_api

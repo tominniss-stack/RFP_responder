@@ -1,5 +1,5 @@
-import React from 'react';
-import { AlertTriangle, ArrowDown, ArrowUp, Check, ChevronDown, Copy, Edit3, Loader2, MessageSquare, RefreshCw, Sparkles, Trash2 } from 'lucide-react';
+import React, { useEffect, useRef, useState } from 'react';
+import { AlertTriangle, ArrowDown, ArrowUp, Check, ChevronDown, Copy, Edit3, Loader2, MessageSquare, PenLine, RefreshCw, Trash2, X } from 'lucide-react';
 import { ClassificationBadge, ProvenanceBadge, EngineBadge, normalizeClassification } from '../Badge';
 import { MarkdownRenderer, MarkdownToolbar } from '../MarkdownRenderer';
 
@@ -23,23 +23,23 @@ export function detectProvenanceSources(section, notes = []) {
 
 function AnnotatedDraft({ draft, normCat }) {
   return (
-    <div className="bg-surface border border-border-strong rounded p-4 text-sm text-ink leading-relaxed whitespace-pre-wrap">
+    <div className="text-sm text-ink leading-relaxed whitespace-pre-wrap space-y-3">
       {draft.split('\n\n').map((para, pIdx) => {
         if (para.includes('[MORE INFO REQUIRED:')) {
           return (
-            <div key={pIdx} className="my-2 p-3 bg-warning-soft border-l-4 border-warning rounded-r">
-              <div className="flex items-center gap-1.5 mb-1 text-xs font-bold uppercase tracking-wider text-ink">
-                <AlertTriangle className="w-3.5 h-3.5 text-warning" aria-hidden="true" />
+            <div key={pIdx} className="pl-3.5 py-2 border-l-2 border-warning bg-warning-soft/50">
+              <div className="flex items-center gap-1.5 mb-1 text-xs font-semibold uppercase tracking-wider text-warning">
+                <AlertTriangle className="w-3.5 h-3.5" aria-hidden="true" />
                 <span>Information gap</span>
               </div>
-              <p className="text-sm font-semibold">{para}</p>
+              <p className="text-sm font-medium text-ink">{para}</p>
             </div>
           );
         }
         const isPricing = normCat === 'pricing' || (normCat !== 'boilerplate' && PRICING_RE.test(para));
         if (isPricing) {
           return (
-            <div key={pIdx} className="my-2 p-3 bg-accent-soft border border-accent/40 rounded font-mono text-xs sm:text-sm">
+            <div key={pIdx} className="pl-3.5 py-2 border-l-2 border-accent font-mono text-xs sm:text-sm">
               <div className="mb-1">
                 <ProvenanceBadge source="pricing" />
               </div>
@@ -49,7 +49,7 @@ function AnnotatedDraft({ draft, normCat }) {
         }
         if (NOTES_RE.test(para)) {
           return (
-            <div key={pIdx} className="my-2 p-3 bg-surface-raised border-l-4 border-ink rounded-r">
+            <div key={pIdx} className="pl-3.5 py-2 border-l-2 border-ink">
               <div className="mb-1">
                 <ProvenanceBadge source="notes" />
               </div>
@@ -58,7 +58,7 @@ function AnnotatedDraft({ draft, normCat }) {
           );
         }
         return (
-          <p key={pIdx} className="mb-2">
+          <p key={pIdx}>
             {para}
           </p>
         );
@@ -86,8 +86,46 @@ export default function SectionCard({
   const sectionOpenQuestions = openQuestions.filter((q) => q.section_id === section.id && q.status === 'open');
   const activeSources = provenance ? provenance.map((p) => p.source) : detectProvenanceSources(section, notes);
   const viewMode = ui.viewMode || 'draft';
-  const editorValue = ui.editorContent !== undefined ? ui.editorContent : section.final_content || section.draft_content || '';
+  const savedBaseline = section.final_content || section.draft_content || '';
+  const editorValue = ui.editorContent !== undefined ? ui.editorContent : savedBaseline;
+  const isDirty = editorValue !== savedBaseline;
+  const wordCount = editorValue.split(/\s+/).filter(Boolean).length;
+  const draftDiffersFromFinal = Boolean(section.final_content && section.draft_content && section.final_content !== section.draft_content);
   const headingId = `section-heading-${section.id}`;
+  const editorRef = useRef(null);
+  const [editingMeta, setEditingMeta] = useState(false);
+  const [metaHeading, setMetaHeading] = useState(section.heading || '');
+  const [metaReq, setMetaReq] = useState(section.original_text || '');
+  const [metaWordLimit, setMetaWordLimit] = useState(section.word_limit != null ? String(section.word_limit) : '');
+
+  useEffect(() => {
+    setMetaHeading(section.heading || '');
+    setMetaReq(section.original_text || '');
+    setMetaWordLimit(section.word_limit != null ? String(section.word_limit) : '');
+  }, [section.heading, section.original_text, section.word_limit]);
+
+  // Auto-grow editor textarea cleanly without layout jumps
+  useEffect(() => {
+    const el = editorRef.current;
+    if (!el || viewMode !== 'editor' || ui.previewMode) return;
+    el.style.height = 'auto';
+    el.style.height = `${Math.min(640, Math.max(200, el.scrollHeight + 4))}px`;
+  }, [editorValue, viewMode, ui.previewMode]);
+
+  function handleSaveMeta(e) {
+    e.preventDefault();
+    if (!metaHeading.trim()) return;
+    const wl = metaWordLimit.trim() ? Math.max(10, parseInt(metaWordLimit.trim(), 10) || 0) : null;
+    actions.updateMeta?.(section.id, { heading: metaHeading.trim(), original_text: metaReq.trim(), word_limit: wl || null });
+    setEditingMeta(false);
+  }
+
+  function handleEditorKeyDown(e) {
+    if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 's') {
+      e.preventDefault();
+      if (!busy.savingEditor) actions.saveFinal(section.id);
+    }
+  }
 
   return (
     <article ref={innerRef} id={`section-${section.id}`} aria-labelledby={headingId} className="card scroll-mt-24 transition-shadow">
@@ -142,8 +180,12 @@ export default function SectionCard({
           </button>
 
           <button type="button" onClick={() => actions.generate(section.id)} disabled={busy.drafting} className={`${section.draft_content ? 'btn-secondary' : 'btn-primary'} text-xs py-1`}>
-            {busy.drafting ? <Loader2 className="w-3 h-3 animate-spin" aria-hidden="true" /> : section.draft_content ? <RefreshCw className="w-3 h-3" aria-hidden="true" /> : <Sparkles className="w-3 h-3" aria-hidden="true" />}
+            {busy.drafting ? <Loader2 className="w-3 h-3 animate-spin" aria-hidden="true" /> : section.draft_content ? <RefreshCw className="w-3 h-3" aria-hidden="true" /> : <PenLine className="w-3 h-3" aria-hidden="true" />}
             <span>{busy.drafting ? 'Drafting…' : section.draft_content ? 'Regenerate' : 'Generate draft'}</span>
+          </button>
+
+          <button type="button" onClick={() => setEditingMeta((v) => !v)} className="btn-icon" aria-label={`Edit heading or requirement for ${section.heading}`} title="Edit heading & requirement">
+            {editingMeta ? <X className="w-3.5 h-3.5" aria-hidden="true" /> : <Edit3 className="w-3.5 h-3.5" aria-hidden="true" />}
           </button>
 
           <button type="button" onClick={() => actions.remove(section.id, section.heading)} disabled={busy.deleting} className="btn-icon hover:text-danger" aria-label={`Delete section ${section.heading}`}>
@@ -152,10 +194,31 @@ export default function SectionCard({
         </div>
       </header>
 
-      <div className="mb-4">
-        <p className="field-label">Original RFP requirement</p>
-        <div className="sub-card whitespace-pre-wrap leading-relaxed">{section.original_text || 'No requirement text provided.'}</div>
-      </div>
+      {editingMeta ? (
+        <form onSubmit={handleSaveMeta} className="mb-4 sub-card space-y-3">
+          <div>
+            <label htmlFor={`meta-heading-${section.id}`} className="field-label">Section heading</label>
+            <input id={`meta-heading-${section.id}`} type="text" required value={metaHeading} onChange={(e) => setMetaHeading(e.target.value)} className="input-field text-sm" />
+          </div>
+          <div>
+            <label htmlFor={`meta-req-${section.id}`} className="field-label">Original RFP requirement</label>
+            <textarea id={`meta-req-${section.id}`} rows={3} value={metaReq} onChange={(e) => setMetaReq(e.target.value)} className="input-field text-sm" />
+          </div>
+          <div>
+            <label htmlFor={`meta-wl-${section.id}`} className="field-label">Target word limit <span className="normal-case font-normal text-ink-muted">(optional)</span></label>
+            <input id={`meta-wl-${section.id}`} type="number" min="10" max="10000" value={metaWordLimit} onChange={(e) => setMetaWordLimit(e.target.value)} placeholder="e.g. 500" className="input-field font-mono text-sm w-36" />
+          </div>
+          <div className="flex justify-end gap-2">
+            <button type="button" onClick={() => setEditingMeta(false)} className="btn-ghost text-xs">Cancel</button>
+            <button type="submit" disabled={busy.saving || !metaHeading.trim()} className="btn-dark text-xs">Save details</button>
+          </div>
+        </form>
+      ) : (
+        <div className="mb-4">
+          <p className="field-label">Original RFP requirement</p>
+          <div className="sub-card whitespace-pre-wrap leading-relaxed">{section.original_text || 'No requirement text provided.'}</div>
+        </div>
+      )}
 
       {ui.notesExpanded && (
         <div id={`notes-${section.id}`} className="mb-4 sub-card">
@@ -167,9 +230,9 @@ export default function SectionCard({
             <span className="help-text">Takes precedence over global notes</span>
           </div>
           {sectionNotes.length > 0 ? (
-            <ul className="space-y-2 mb-3">
+            <ul className="divide-y divide-border mb-3">
               {sectionNotes.map((n) => (
-                <li key={n.id} className="bg-surface border border-border rounded p-2.5 text-sm text-ink flex items-center justify-between gap-2">
+                <li key={n.id} className="py-2 text-sm text-ink flex items-center justify-between gap-2">
                   <span>{n.raw_content}</span>
                   <button type="button" onClick={() => actions.deleteNote(n.id)} className="btn-icon p-1 hover:text-danger flex-shrink-0" aria-label="Delete note">
                     <Trash2 className="w-3.5 h-3.5" aria-hidden="true" />
@@ -193,21 +256,21 @@ export default function SectionCard({
       )}
 
       {sectionOpenQuestions.length > 0 && (
-        <div className="mb-4 border-l-4 border-warning bg-warning-soft rounded-r-md p-4 text-ink">
-          <p className="flex items-center gap-2 mb-2 text-xs font-bold uppercase tracking-wider">
-            <AlertTriangle className="w-4 h-4 text-warning" aria-hidden="true" />
+        <div className="mb-4 border-l-2 border-warning pl-4 py-2 text-ink">
+          <p className="flex items-center gap-1.5 mb-2 text-xs font-semibold uppercase tracking-wider text-warning">
+            <AlertTriangle className="w-3.5 h-3.5" aria-hidden="true" />
             Open gap requiring information
           </p>
           {sectionOpenQuestions.map((q) => (
             <div key={q.id} className="space-y-2 mt-2">
-              <blockquote className="text-sm font-semibold bg-surface p-2.5 rounded border border-border-strong">{q.question}</blockquote>
+              <blockquote className="text-sm font-medium text-ink">{q.question}</blockquote>
               <label htmlFor={`inline-res-${q.id}`} className="sr-only">
                 Resolution for question {q.id}
               </label>
               <textarea id={`inline-res-${q.id}`} rows={2} value={ui.resolutionInputs[q.id] || ''} onChange={(e) => actions.setResolutionInput(q.id, e.target.value)} placeholder="Enter the facts that resolve this gap, then regenerate…" className="input-field" />
               <div className="flex justify-end">
                 <button type="button" onClick={() => actions.resolve(q.id, section.id)} disabled={busy.resolving[q.id] || !(ui.resolutionInputs[q.id] || '').trim()} className="btn-primary text-xs">
-                  {busy.resolving[q.id] ? <Loader2 className="w-3.5 h-3.5 animate-spin" aria-hidden="true" /> : <Sparkles className="w-3.5 h-3.5" aria-hidden="true" />}
+                  {busy.resolving[q.id] ? <Loader2 className="w-3.5 h-3.5 animate-spin" aria-hidden="true" /> : <PenLine className="w-3.5 h-3.5" aria-hidden="true" />}
                   <span>{busy.resolving[q.id] ? 'Regenerating…' : 'Resolve & regenerate'}</span>
                 </button>
               </div>
@@ -248,15 +311,37 @@ export default function SectionCard({
             </div>
           ) : (
             <div className="space-y-3">
-              <div className="flex items-center justify-between help-text">
-                <span className="font-semibold uppercase tracking-wider">Final content editor</span>
-                <span>
-                  {editorValue.split(/\s+/).filter(Boolean).length} words · {editorValue.length} chars
+              <div className="flex flex-wrap items-center justify-between gap-2 help-text">
+                <span className="font-semibold uppercase tracking-wider inline-flex items-center gap-2">
+                  <span>Final content editor</span>
+                  {isDirty && <span className="normal-case font-mono text-warning font-semibold">· Unsaved changes</span>}
+                </span>
+                <span className={`font-mono ${section.word_limit && wordCount > section.word_limit ? 'text-warning font-semibold' : ''}`}>
+                  {wordCount}{section.word_limit ? ` / ${section.word_limit}` : ''} word{wordCount === 1 ? '' : 's'} · {editorValue.length} chars · Cmd/Ctrl+S saves
                 </span>
               </div>
-              <MarkdownToolbar onInsert={(syntax) => actions.insertMarkdown(section.id, syntax)} isPreview={Boolean(ui.previewMode)} onTogglePreview={() => actions.togglePreview(section.id)} />
+              {ui.pinnedHint && (
+                <div className="border-l-2 border-warning pl-3 py-1.5 text-xs flex items-start justify-between gap-3">
+                  <div className="space-y-0.5 text-ink">
+                    <p className="font-semibold">Red Team rewrite hint</p>
+                    {ui.pinnedHint.rewrite_hint && <p className="text-ink-muted">{ui.pinnedHint.rewrite_hint}</p>}
+                    {ui.pinnedHint.missing_proof?.length > 0 && (
+                      <p className="text-ink-muted">Missing proof: {ui.pinnedHint.missing_proof.join('; ')}</p>
+                    )}
+                  </div>
+                  <button type="button" onClick={() => actions.dismissHint?.(section.id)} className="btn-icon p-0.5 flex-shrink-0" aria-label="Dismiss Red Team hint">
+                    <X className="w-3.5 h-3.5" aria-hidden="true" />
+                  </button>
+                </div>
+              )}
+              {draftDiffersFromFinal && (
+                <p className="border-l-2 border-accent pl-3 py-1 text-xs text-ink-muted">
+                  Saved final text differs from the latest AI draft. Click <strong>Reset to AI draft</strong> below if you want to pull in the regenerated draft.
+                </p>
+              )}
+              <MarkdownToolbar onInsert={(syntax) => actions.insertMarkdown(section.id, syntax, editorRef.current)} isPreview={Boolean(ui.previewMode)} onTogglePreview={() => actions.togglePreview(section.id)} />
               {ui.previewMode ? (
-                <div className="bg-surface border border-border-strong rounded-md p-4 min-h-[180px] text-sm leading-relaxed overflow-x-auto">
+                <div className="bg-surface border border-border-strong rounded-md p-4 min-h-[200px] text-sm leading-relaxed overflow-x-auto">
                   <MarkdownRenderer content={editorValue || '*No content yet.*'} />
                 </div>
               ) : (
@@ -264,7 +349,16 @@ export default function SectionCard({
                   <label htmlFor={`editor-${section.id}`} className="sr-only">
                     Final content for {section.heading}
                   </label>
-                  <textarea id={`editor-${section.id}`} rows={9} value={editorValue} onChange={(e) => actions.setEditorContent(section.id, e.target.value)} placeholder="Edit the final section response. Markdown supported." className="input-field font-mono leading-relaxed" />
+                  <textarea
+                    ref={editorRef}
+                    id={`editor-${section.id}`}
+                    rows={9}
+                    value={editorValue}
+                    onKeyDown={handleEditorKeyDown}
+                    onChange={(e) => actions.setEditorContent(section.id, e.target.value)}
+                    placeholder="Edit the final section response. Markdown supported."
+                    className="input-field font-mono leading-relaxed resize-y"
+                  />
                 </>
               )}
               <div className="flex flex-wrap items-center justify-between gap-2">
@@ -284,7 +378,7 @@ export default function SectionCard({
         <div className="border-t border-border pt-4 flex flex-col sm:flex-row items-center justify-between gap-3">
           <p className="help-text">No draft generated for this section yet.</p>
           <button type="button" onClick={() => actions.generate(section.id)} disabled={busy.drafting} className="btn-primary text-xs">
-            {busy.drafting ? <Loader2 className="w-3.5 h-3.5 animate-spin" aria-hidden="true" /> : <Sparkles className="w-3.5 h-3.5" aria-hidden="true" />}
+            {busy.drafting ? <Loader2 className="w-3.5 h-3.5 animate-spin" aria-hidden="true" /> : <PenLine className="w-3.5 h-3.5" aria-hidden="true" />}
             <span>{busy.drafting ? 'Synthesising context…' : 'Generate first draft'}</span>
           </button>
         </div>

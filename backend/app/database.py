@@ -13,8 +13,9 @@ from contextlib import contextmanager
 from pathlib import Path
 from typing import Generator, Optional
 
-# Default database file: backend/data/rfp_assistant.db
-DEFAULT_DB_DIR = Path(__file__).resolve().parent.parent / "data"
+# Default database file: $DATABASE_PATH, else $DATA_DIR/rfp_assistant.db, else backend/data/rfp_assistant.db
+_ENV_DATA_DIR = os.getenv("DATA_DIR", "").strip()
+DEFAULT_DB_DIR = Path(_ENV_DATA_DIR) if _ENV_DATA_DIR else Path(__file__).resolve().parent.parent / "data"
 DEFAULT_DB_PATH = DEFAULT_DB_DIR / "rfp_assistant.db"
 
 DATABASE_PATH = os.getenv("DATABASE_PATH", str(DEFAULT_DB_PATH))

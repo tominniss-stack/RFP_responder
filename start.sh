@@ -83,19 +83,30 @@ echo "================================================================"
 # ------------------------------------------------------------------------------
 echo "[1/6] Running environment pre-flight checks..."
 
-if ! command -v python3 >/dev/null 2>&1; then
-  echo "[ERROR] python3 is required but was not found in PATH." >&2
+python_ok() {
+  command -v "$1" >/dev/null 2>&1 && "$1" -c 'import sys; sys.exit(0 if sys.version_info >= (3, 11) else 1)' 2>/dev/null
+}
+
+if [ -x "$PYTHON_EXE" ] && ! python_ok "$PYTHON_EXE"; then
+  echo "[ERROR] The virtual environment at $VENV_DIR uses a Python older than 3.11." >&2
+  echo "Delete that folder and run ./start.sh again to rebuild it." >&2
   exit 1
 fi
 
-PY_VERSION=$(python3 -c 'import sys; print(f"{sys.version_info.major}.{sys.version_info.minor}")')
-PY_MAJOR=$(echo "$PY_VERSION" | cut -d. -f1)
-PY_MINOR=$(echo "$PY_VERSION" | cut -d. -f2)
+# Python 3.12 matches the Docker image, so prefer it
+PYTHON_BIN=""
+for candidate in "$PYTHON_EXE" python3.12 python3.13 python3.11 python3; do
+  if python_ok "$candidate"; then
+    PYTHON_BIN="$candidate"
+    break
+  fi
+done
 
-if [ "$PY_MAJOR" -lt 3 ] || ([ "$PY_MAJOR" -eq 3 ] && [ "$PY_MINOR" -lt 9 ]); then
-  echo "[ERROR] Python 3.9 or higher is required. Found Python $PY_VERSION." >&2
+if [ -z "$PYTHON_BIN" ]; then
+  echo "[ERROR] Python 3.11 or higher is required but was not found in PATH." >&2
   exit 1
 fi
+PY_VERSION=$("$PYTHON_BIN" -c 'import sys; print(f"{sys.version_info.major}.{sys.version_info.minor}")')
 
 if ! command -v node >/dev/null 2>&1; then
   echo "[ERROR] node is required but was not found in PATH." >&2
@@ -114,7 +125,7 @@ echo "  [✓] Runtimes detected: Python $PY_VERSION, Node $(node --version), npm
 # ------------------------------------------------------------------------------
 check_port() {
   local port="$1"
-  python3 -c "
+  "$PYTHON_BIN" -c "
 import socket, sys
 s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
 try:
@@ -151,7 +162,7 @@ echo "[3/6] Verifying Python virtual environment..."
 
 if [ ! -d "$VENV_DIR" ]; then
   echo "  Creating virtual environment at $VENV_DIR..."
-  python3 -m venv "$VENV_DIR"
+  "$PYTHON_BIN" -m venv "$VENV_DIR"
 fi
 
 if [ ! -f "$PYTHON_EXE" ]; then
@@ -160,18 +171,21 @@ if [ ! -f "$PYTHON_EXE" ]; then
 fi
 
 if [ -f "$BACKEND_DIR/requirements.txt" ]; then
-  # Check if core dependencies are already importable
-  if ! "$PYTHON_EXE" -c "import fastapi, uvicorn, pydantic" >/dev/null 2>&1; then
+  # Reinstall whenever requirements.txt has changed, so security updates reach existing environments
+  REQ_STAMP="$VENV_DIR/.requirements.installed"
+  if ! cmp -s "$BACKEND_DIR/requirements.txt" "$REQ_STAMP" || ! "$PYTHON_EXE" -c "import fastapi, uvicorn, pydantic" >/dev/null 2>&1; then
     echo "  Installing backend dependencies from requirements.txt..."
     # Attempt standard pip install; fallback to local pip cache if network is offline
-    "$PIP_EXE" install -r "$BACKEND_DIR/requirements.txt" --quiet 2>/dev/null || {
+    if "$PIP_EXE" install -r "$BACKEND_DIR/requirements.txt" --quiet 2>/dev/null || {
       echo "  [WARN] PyPI download failed (offline/sandboxed). Searching cached wheels..."
       "$PIP_EXE" install --no-index --find-links "$PROJECT_ROOT/.wheel_cache" -r "$BACKEND_DIR/requirements.txt" --quiet 2>/dev/null || \
       "$PIP_EXE" install --no-index --find-links "$HOME/Library/Caches/pip/http-v2" -r "$BACKEND_DIR/requirements.txt" --quiet 2>/dev/null || \
-      "$PIP_EXE" install --no-index --find-links "$HOME/.cache/pip" -r "$BACKEND_DIR/requirements.txt" --quiet 2>/dev/null || {
-        echo "  [WARN] Wheel install completed with warnings; proceeding with available packages."
-      }
-    }
+      "$PIP_EXE" install --no-index --find-links "$HOME/.cache/pip" -r "$BACKEND_DIR/requirements.txt" --quiet 2>/dev/null
+    }; then
+      cp "$BACKEND_DIR/requirements.txt" "$REQ_STAMP"
+    else
+      echo "  [WARN] Could not install the pinned packages; proceeding with what is available."
+    fi
   else
     echo "  [✓] Backend dependencies verified (fastapi, uvicorn, pydantic available)."
   fi
@@ -270,7 +284,8 @@ trap cleanup SIGINT SIGTERM EXIT
 
 # Start FastAPI Backend
 export PORT="$BACKEND_PORT"
-export HOST="0.0.0.0"
+# Loopback only: local development has no login by default
+export HOST="127.0.0.1"
 (
   cd "$BACKEND_DIR"
   exec "$PYTHON_EXE" run.py
@@ -284,11 +299,11 @@ export VITE_BACKEND_PORT="$BACKEND_PORT"
 (
   cd "$FRONTEND_DIR"
   if [ -x "./node_modules/.bin/vite" ]; then
-    exec npm run dev -- --host 0.0.0.0 --port "$FRONTEND_PORT"
+    exec npm run dev -- --host 127.0.0.1 --port "$FRONTEND_PORT"
   elif command -v vite >/dev/null 2>&1; then
-    exec vite --host 0.0.0.0 --port "$FRONTEND_PORT"
+    exec vite --host 127.0.0.1 --port "$FRONTEND_PORT"
   else
-    exec python3 -m http.server "$FRONTEND_PORT" --bind 0.0.0.0
+    exec "$PYTHON_EXE" -m http.server "$FRONTEND_PORT" --bind 127.0.0.1
   fi
 ) > "$FRONTEND_DIR/vite.log" 2>&1 &
 FRONTEND_PID=$!

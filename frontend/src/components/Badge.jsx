@@ -1,5 +1,5 @@
 import React from 'react';
-import { FileText, BookOpen, Copy, AlertTriangle, CheckCircle2, Clock, Calendar, AlertCircle, Cpu, Sparkles } from 'lucide-react';
+import { FileText, BookOpen, Copy, AlertTriangle, CheckCircle2, Clock, Calendar, AlertCircle, Cpu, Server } from 'lucide-react';
 
 /**
  * Badge variants map to the semantic chip classes defined in index.css.
@@ -22,10 +22,21 @@ export const CHIP = {
   solid: 'chip chip-solid',
 };
 
-export function Chip({ variant = 'neutral', icon: Icon, children, className = '', title }) {
+const DOT_COLOR = {
+  neutral: 'bg-ink-muted/60',
+  accent: 'bg-accent',
+  success: 'bg-success',
+  warning: 'bg-warning',
+  danger: 'bg-danger',
+  info: 'bg-info',
+  solid: 'bg-ink',
+};
+
+export function Chip({ variant = 'neutral', icon: Icon, dot = false, children, className = '', title }) {
   return (
     <span title={title} className={`${CHIP[variant] || CHIP.neutral} ${className}`}>
-      {Icon && <Icon className="w-3 h-3 flex-shrink-0" aria-hidden="true" />}
+      {dot && !Icon && <span className={`w-1.5 h-1.5 rounded-sm flex-shrink-0 ${DOT_COLOR[variant] || DOT_COLOR.neutral}`} aria-hidden="true" />}
+      {Icon && <Icon className="w-3.5 h-3.5 flex-shrink-0" aria-hidden="true" />}
       <span>{children}</span>
     </span>
   );
@@ -74,8 +85,8 @@ export function OpenQuestionBadge({ count = 0, className = '' }) {
   );
 }
 
-/** Deadline with urgency states */
-export function DeadlineBadge({ deadline, className = '' }) {
+/** Deadline with urgency states; omits overdue styling once an RFP is decided. */
+export function DeadlineBadge({ deadline, className = '', settled = false }) {
   if (!deadline) {
     return (
       <span className="text-ink-muted text-xs font-mono" aria-label="No deadline">
@@ -94,10 +105,17 @@ export function DeadlineBadge({ deadline, className = '' }) {
   const diffDays = Math.ceil((target.getTime() - today.getTime()) / 86400000);
   const dateFormatted = d.toLocaleDateString('en-GB', { day: 'numeric', month: 'short', year: 'numeric' });
 
-  if (diffDays < 0) {
+  if (diffDays < 0 && !settled) {
     return (
       <Chip variant="danger" icon={AlertCircle} className={`font-semibold ${className}`} title={`Deadline passed on ${dateFormatted}`}>
         Overdue · {dateFormatted}
+      </Chip>
+    );
+  }
+  if (diffDays < 0 && settled) {
+    return (
+      <Chip variant="neutral" icon={Calendar} className={className}>
+        {dateFormatted}
       </Chip>
     );
   }
@@ -151,7 +169,7 @@ export function ClassificationBadge({ classification }) {
   };
   const item = config[norm] || { variant: 'neutral', label: classification || 'Boilerplate' };
   return (
-    <Chip variant={item.variant} className="font-semibold">
+    <Chip variant={item.variant} dot className="font-semibold">
       {item.label}
     </Chip>
   );
@@ -172,7 +190,7 @@ export function StatusBadge({ status, className = '' }) {
   };
   const item = config[norm] || config.draft;
   return (
-    <Chip variant={item.variant} icon={item.icon} className={`capitalize ${item.bold ? 'font-bold' : ''} ${className}`}>
+    <Chip variant={item.variant} dot className={`capitalize ${item.bold ? 'font-bold' : ''} ${className}`}>
       {status || 'Draft'}
     </Chip>
   );
@@ -183,21 +201,21 @@ export function OutcomeBadge({ outcome, className = '' }) {
   const norm = (outcome || 'pending').toLowerCase().trim();
   if (norm === 'won') {
     return (
-      <Chip variant="success" icon={CheckCircle2} className={`font-bold ${className}`}>
+      <Chip variant="success" dot className={`font-bold ${className}`}>
         Won
       </Chip>
     );
   }
   if (norm === 'lost') {
     return (
-      <Chip variant="danger" icon={AlertCircle} className={`font-semibold ${className}`}>
+      <Chip variant="danger" dot className={`font-semibold ${className}`}>
         Lost
       </Chip>
     );
   }
   if (['abandoned', 'no decision', 'no_decision', 'cancelled'].includes(norm)) {
     return (
-      <Chip variant="neutral" className={className}>
+      <Chip variant="neutral" dot className={className}>
         No decision
       </Chip>
     );
@@ -210,7 +228,7 @@ export function OutcomeBadge({ outcome, className = '' }) {
     );
   }
   return (
-    <Chip variant="warning" icon={Clock} className={className}>
+    <Chip variant="warning" dot className={className}>
       Pending
     </Chip>
   );
@@ -246,9 +264,18 @@ export function EngineBadge({ engine, model, className = '' }) {
       </Chip>
     );
   }
-  const label = norm === 'claude' ? 'Claude' : norm === 'gemini' ? 'Gemini' : engine;
+  const label =
+    norm === 'claude'
+      ? 'Claude'
+      : norm === 'gemini'
+        ? 'Gemini'
+        : norm === 'groq'
+          ? 'Groq'
+          : norm === 'local'
+            ? 'Local'
+            : engine;
   return (
-    <Chip variant="accent" icon={Sparkles} className={className} title={model ? `Model: ${model}` : undefined}>
+    <Chip variant="accent" icon={Server} className={className} title={model ? `Model: ${model}` : undefined}>
       {label}
       {model ? ` · ${model}` : ''}
     </Chip>

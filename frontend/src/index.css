@@ -54,6 +54,11 @@
     --shadow-raised: 0 8px 24px rgb(21 23 28 / 0.12), 0 2px 6px rgb(21 23 28 / 0.08);
     --shadow-sharp: 3px 3px 0 0 rgb(var(--color-ink));
     --shadow-sharp-sm: 1px 1px 0 0 rgb(var(--color-ink));
+
+    --font-display: 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+    --font-body: 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+    --radius-card: 0.5rem;
+    --radius-control: 0.375rem;
   }
 
   .dark {
@@ -97,6 +102,11 @@
 
   body {
     @apply bg-canvas text-ink font-sans min-h-screen;
+    font-family: var(--font-body);
+  }
+
+  h1, h2, h3 {
+    font-family: var(--font-display);
   }
 
   /* Accessible focus ring: accent ring with an offset in the surface colour so it
@@ -124,9 +134,10 @@
 @layer components {
   /* ---- Buttons ----------------------------------------------------------- */
   .btn-base {
-    @apply inline-flex items-center justify-center gap-2 font-semibold rounded-md px-4 py-2 text-sm
+    @apply inline-flex items-center justify-center gap-2 font-semibold px-4 py-2 text-sm
            transition-colors duration-150 active:translate-y-px
            disabled:opacity-50 disabled:cursor-not-allowed disabled:active:translate-y-0;
+    border-radius: var(--radius-control);
   }
 
   .btn-primary {
@@ -157,11 +168,12 @@
 
   /* ---- Surfaces ----------------------------------------------------------- */
   .card {
-    @apply bg-surface text-ink border border-border rounded-lg p-6 shadow-card;
+    @apply bg-surface text-ink border border-border p-6;
+    border-radius: var(--radius-card);
   }
 
   .sub-card {
-    @apply bg-surface-raised text-ink border border-border rounded-md p-3.5 text-sm;
+    @apply bg-surface-raised/60 text-ink border-l-2 border-border-strong pl-4 pr-3 py-2.5 text-sm;
   }
 
   .section-title {
@@ -170,10 +182,11 @@
 
   /* ---- Forms -------------------------------------------------------------- */
   .input-field {
-    @apply w-full bg-surface text-ink border border-border-strong rounded-md px-3 py-2 text-sm
+    @apply w-full bg-surface text-ink border border-border-strong px-3 py-2 text-sm
            placeholder:text-ink-muted/80 transition-colors
            focus:border-accent focus:ring-1 focus:ring-accent focus:outline-none
            disabled:opacity-60 disabled:cursor-not-allowed;
+    border-radius: var(--radius-control);
   }
 
   .field-label {
@@ -193,20 +206,43 @@
     @apply border-accent text-ink;
   }
 
-  /* ---- Pills / chips ------------------------------------------------------ */
+  /* ---- Flat inline status/metadata labels (no pills or bordered bubbles) --- */
   .chip {
-    @apply inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded text-xs font-medium border;
+    @apply inline-flex items-center gap-1.5 text-xs font-medium text-ink-muted whitespace-nowrap;
   }
-  .chip-neutral { @apply bg-surface-raised text-ink border-border; }
-  .chip-accent  { @apply bg-accent-soft text-ink border-accent/40; }
-  .chip-success { @apply bg-success-soft text-ink border-success/40; }
-  .chip-warning { @apply bg-warning-soft text-ink border-warning/50; }
-  .chip-danger  { @apply bg-danger-soft text-ink border-danger/40; }
-  .chip-info    { @apply bg-info-soft text-ink border-info/40; }
-  .chip-solid   { @apply bg-ink text-ink-inverse border-ink; }
+  .chip-neutral { @apply text-ink-muted; }
+  .chip-accent  { @apply text-accent font-semibold; }
+  .chip-success { @apply text-success font-semibold; }
+  .chip-warning { @apply text-warning font-semibold; }
+  .chip-danger  { @apply text-danger font-semibold; }
+  .chip-info    { @apply text-info font-semibold; }
+  .chip-solid   { @apply text-ink font-semibold; }
 
   /* ---- Utility ------------------------------------------------------------ */
   .sr-only-focusable:not(:focus):not(:focus-within) {
     @apply sr-only;
+  }
+}
+
+@media print {
+  header,
+  footer,
+  aside[aria-label='Export mode notice'],
+  aside[aria-label='Trial workspace'],
+  .print\:hidden {
+    display: none !important;
+  }
+
+  body,
+  html,
+  main {
+    background: #ffffff !important;
+    color: #15171c !important;
+    padding: 0 !important;
+    margin: 0 !important;
+  }
+
+  section {
+    break-inside: avoid;
   }
 }

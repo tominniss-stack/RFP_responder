@@ -3,11 +3,14 @@
 import email
 from email import policy
 import json
+import logging
 import os
 import re
 import sqlite3
 import time
 from typing import Any, Dict, List, Optional, Union
+
+logger = logging.getLogger(__name__)
 
 from fastapi import APIRouter, Depends, HTTPException, Request, Response, status
 from fastapi.responses import JSONResponse
@@ -34,7 +37,8 @@ from app.services.ingestion import (
     save_uploaded_file,
     split_text_into_sections,
 )
-from app.services.llm import classify_rfp_sections_with_meta, call_model_with_meta, LLMProviderError
+from app.services.llm import classify_rfp_sections_with_meta, call_model_with_meta, resolve_engine, LLMProviderError
+from app.services.auth import Principal, enforce_ai_rate_limit, enforce_endpoint_rate_limit, get_current_principal, record_audit_event, record_rfp_contributor
 from app.services.export import execute_export
 
 router = APIRouter(tags=["RFPs"])
@@ -56,10 +60,25 @@ async def parse_multipart_or_json(request: Request):
     filename: Optional[str] = None
     file_bytes: Optional[bytes] = None
 
+    # Enforce 25 MB cap BEFORE parsing either JSON or multipart bodies (guards direct uvicorn deployments)
+    max_upload_bytes = 25 * 1024 * 1024
+    content_length = request.headers.get("content-length")
+    if content_length and content_length.isdigit() and int(content_length) > max_upload_bytes:
+        raise HTTPException(
+            status_code=status.HTTP_413_REQUEST_ENTITY_TOO_LARGE,
+            detail="Upload exceeds maximum allowed size (25 MB).",
+        )
+    body = await request.body()
+    if len(body) > max_upload_bytes:
+        raise HTTPException(
+            status_code=status.HTTP_413_REQUEST_ENTITY_TOO_LARGE,
+            detail="Upload exceeds maximum allowed size (25 MB).",
+        )
+
     # 1. JSON Payload Check
     if "application/json" in content_type:
         try:
-            data = await request.json()
+            data = json.loads(body.decode("utf-8"))
             if isinstance(data, dict):
                 fn = data.get("filename")
                 fb = data.get("file_bytes")
@@ -68,9 +87,6 @@ async def parse_multipart_or_json(request: Request):
                 return data, fn, fb
         except Exception:
             pass
-
-    # Read raw body
-    body = await request.body()
 
     # 2. Multipart Form-Data Check
     if "multipart/form-data" in content_type:
@@ -112,7 +128,11 @@ async def parse_multipart_or_json(request: Request):
     return fields, filename, file_bytes
 
 
-def _parse_services_input(raw_services: Any, conn: sqlite3.Connection) -> List[int]:
+def _parse_services_input(
+    raw_services: Any,
+    conn: sqlite3.Connection,
+    principal: Optional[Principal] = None,
+) -> List[int]:
     """Normalize services input into a list of service IDs."""
     if not raw_services:
         return []
@@ -148,6 +168,11 @@ def _parse_services_input(raw_services: Any, conn: sqlite3.Connection) -> List[i
                 if row:
                     service_ids.append(row["id"])
                 else:
+                    if principal is not None and principal.role not in ("admin", "brand_lead"):
+                        raise HTTPException(
+                            status_code=status.HTTP_403_FORBIDDEN,
+                            detail=f"Only administrators or brand/commercial leads can create new master service '{clean_item}'.",
+                        )
                     cur_ins = conn.execute("INSERT INTO services (name) VALUES (?);", (clean_item,))
                     service_ids.append(cur_ins.lastrowid)
 
@@ -162,8 +187,10 @@ def _parse_services_input(raw_services: Any, conn: sqlite3.Connection) -> List[i
 async def upload_rfp(
     request: Request,
     conn: sqlite3.Connection = Depends(get_db),
+    principal: Principal = Depends(get_current_principal),
 ):
     """Upload and parse an RFP specification document (.pdf or .docx)."""
+    enforce_endpoint_rate_limit(conn, principal, "upload_rfp", "UPLOAD_RATE_LIMIT_PER_MIN", 20)
     fields, filename, file_bytes = await parse_multipart_or_json(request)
 
     client_name = fields.get("client_name", "").strip() if isinstance(fields.get("client_name"), str) else ""
@@ -303,7 +330,7 @@ async def upload_rfp(
     budget_notes = fields.get("budget_notes") or None
     text = fields.get("raw_details") or "\n\n".join(f"## {s.get('heading', '')}\n{s.get('original_text', '')}" for s in sections)
     raw_services = fields.get("services") or fields.get("service_ids")
-    service_ids = _parse_services_input(raw_services, conn)
+    service_ids = _parse_services_input(raw_services, conn, principal=principal)
     if not service_ids:
         cur_default = conn.execute("SELECT id FROM services WHERE id = 1;")
         if cur_default.fetchone():
@@ -367,6 +394,7 @@ upload_rfp_document = upload_rfp
 def create_rfp(
     payload: RFPCreate,
     conn: sqlite3.Connection = Depends(get_db),
+    principal: Principal = Depends(get_current_principal),
 ):
     """Create an RFP record manually without document upload."""
     client_name = payload.client_name.strip()
@@ -377,12 +405,12 @@ def create_rfp(
         )
 
     raw_services = payload.service_ids if payload.service_ids is not None else payload.services
-    service_ids = _parse_services_input(raw_services, conn)
+    service_ids = _parse_services_input(raw_services, conn, principal=principal)
 
     cur = conn.execute(
         """
-        INSERT INTO rfps (client_name, value, date_submitted, deadline, budget_type, budget_notes, raw_details, status)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?);
+        INSERT INTO rfps (client_name, value, date_submitted, deadline, budget_type, budget_notes, raw_details, status, bid_owner)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?);
         """,
         (
             client_name,
@@ -393,6 +421,7 @@ def create_rfp(
             payload.budget_notes,
             payload.raw_details,
             payload.status or "draft",
+            (payload.bid_owner or "").strip(),
         ),
     )
     rfp_id = cur.lastrowid
@@ -433,6 +462,7 @@ def create_rfp(
         "budget_notes": payload.budget_notes,
         "raw_details": payload.raw_details,
         "status": payload.status or "draft",
+        "bid_owner": (payload.bid_owner or "").strip(),
         "services": service_ids,
     }
 
@@ -568,11 +598,30 @@ def update_rfp(
     id: int,
     payload: Dict[str, Any],
     conn: sqlite3.Connection = Depends(get_db),
+    principal: Principal = Depends(get_current_principal),
 ):
     """Update RFP metadata, status, outcome feedback, or linked services."""
     cur = conn.execute("SELECT * FROM rfps WHERE id = ?;", (id,))
-    if not cur.fetchone():
+    existing = cur.fetchone()
+    if not existing:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="RFP not found")
+
+    if "status" in payload and payload["status"] is not None:
+        st_val = str(payload["status"]).strip().lower()
+        allowed_rfp_statuses = ("draft", "submitted", "won", "lost", "no decision")
+        if st_val not in allowed_rfp_statuses:
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                detail=f"Invalid RFP status '{payload['status']}'. Allowed: {', '.join(allowed_rfp_statuses)}",
+            )
+        payload["status"] = st_val
+
+    if "local_only" in payload and existing["local_only"] and not bool(payload["local_only"]):
+        if principal.role not in ("admin", "brand_lead"):
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Only administrators or brand/commercial leads can disable the local-only NDA lock.",
+            )
 
     allowed_fields = [
         "client_name",
@@ -583,18 +632,52 @@ def update_rfp(
         "budget_notes",
         "raw_details",
         "status",
+        "bid_owner",
         "outcome_feedback",
+        "feedback_category",
+        "learning_note",
+        "exclude_from_learning",
         "source_document",
         "final_doc_link",
         "hubspot_deal_id",
+        "salesforce_opportunity_id",
+        "local_only",
     ]
+
+    from app.services.learning import FEEDBACK_CATEGORIES, classify_feedback_category
+    if "feedback_category" in payload and payload["feedback_category"]:
+        if payload["feedback_category"] not in FEEDBACK_CATEGORIES:
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                detail=f"Invalid feedback_category. Allowed: {', '.join(FEEDBACK_CATEGORIES)}",
+            )
+    elif "outcome_feedback" in payload:
+        fb_txt = (payload.get("outcome_feedback") or "").strip()
+        if fb_txt:
+            payload["feedback_category"] = classify_feedback_category(fb_txt)
+        elif "feedback_category" not in payload:
+            payload["feedback_category"] = ""
+
+    from urllib.parse import urlparse
+    if "final_doc_link" in payload and payload["final_doc_link"]:
+        link_val = str(payload["final_doc_link"]).strip()
+        parsed_link = urlparse(link_val)
+        if parsed_link.scheme not in ("http", "https") or not parsed_link.netloc:
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                detail="final_doc_link must be a valid http:// or https:// URL.",
+            )
+        payload["final_doc_link"] = link_val
 
     updates = []
     values = []
     for f in allowed_fields:
         if f in payload:
+            val = payload[f]
+            if f in ("local_only", "exclude_from_learning"):
+                val = 1 if val else 0
             updates.append(f"{f} = ?")
-            values.append(payload[f])
+            values.append(val)
 
     if updates:
         values.append(id)
@@ -602,11 +685,20 @@ def update_rfp(
             f"UPDATE rfps SET {', '.join(updates)}, updated_at = CURRENT_TIMESTAMP WHERE id = ?;",
             values,
         )
+        diffs = []
+        for f in ("status", "value", "local_only", "exclude_from_learning", "bid_owner"):
+            if f in payload:
+                old_v = existing[f] if f in existing.keys() else None
+                new_v = 1 if (f in ("local_only", "exclude_from_learning") and payload[f]) else (0 if f in ("local_only", "exclude_from_learning") else payload[f])
+                if str(old_v) != str(new_v):
+                    diffs.append(f"{f}: {old_v} → {new_v}")
+        if diffs:
+            record_audit_event(conn, principal, "rfp.update", "rfp", str(id), "; ".join(diffs))
 
     # Service associations update
     if "services" in payload or "service_ids" in payload:
         raw_svc = payload.get("service_ids") if "service_ids" in payload else payload.get("services")
-        service_ids = _parse_services_input(raw_svc, conn)
+        service_ids = _parse_services_input(raw_svc, conn, principal=principal)
         conn.execute("DELETE FROM rfp_services WHERE rfp_id = ?;", (id,))
         for sid in service_ids:
             conn.execute(
@@ -614,10 +706,24 @@ def update_rfp(
                 (id, sid),
             )
 
+    substantive_fields = {"client_name", "value", "deadline", "budget_type", "budget_notes", "raw_details", "services", "service_ids"}
+    if substantive_fields & set(payload.keys()):
+        record_rfp_contributor(conn, id, principal, invalidate_approval=True, reason="RFP details edited after approval")
+
     conn.commit()
+
+    if "local_only" in payload and bool(payload["local_only"]) != bool(existing["local_only"]):
+        # KB copies archived from this bid drop out of (or return to) retrieval with the lock;
+        # rebuild the in-memory index so RAG matches straight away.
+        from app.services.vector_store import sync_vector_store_from_db
+        sync_vector_store_from_db(conn)
 
     cur = conn.execute("SELECT * FROM rfps WHERE id = ?;", (id,))
     updated_rfp = dict(cur.fetchone())
+    # This route returns the raw row, so apply the same internal-note redaction as the pricing API.
+    from app.api.rfp_extras import principal_can_see_margin
+    if not principal_can_see_margin(conn, principal):
+        updated_rfp["discount_internal_note"] = ""
 
     # Fetch updated services
     cur_svc = conn.execute("SELECT service_id FROM rfp_services WHERE rfp_id = ?;", (id,))
@@ -634,14 +740,20 @@ def update_rfp(
 def delete_rfp(
     id: int,
     conn: sqlite3.Connection = Depends(get_db),
+    principal: Principal = Depends(get_current_principal),
 ):
     """Delete an RFP and cascade to its sections, notes, and open questions."""
-    cur = conn.execute("SELECT id FROM rfps WHERE id = ?;", (id,))
-    if not cur.fetchone():
+    cur = conn.execute("SELECT id, client_name, COALESCE(local_only, 0) AS local_only FROM rfps WHERE id = ?;", (id,))
+    row = cur.fetchone()
+    if not row:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="RFP not found")
 
+    if row["local_only"]:
+        # Once the bid is gone its NDA lock can't be checked, so carry it over to the KB copies' own flag.
+        conn.execute("UPDATE kb_documents SET exclude_from_learning = 1 WHERE source_rfp_id = ?;", (id,))
     conn.execute("DELETE FROM rfps WHERE id = ?;", (id,))
     conn.commit()
+    record_audit_event(conn, principal, "rfp.delete", "rfp", str(id), f"Deleted RFP '{row['client_name']}'")
     return {"deleted": id}
 
 
@@ -654,6 +766,7 @@ def classify_rfp(
     id: int,
     response: Response,
     conn: sqlite3.Connection = Depends(get_db),
+    principal: Principal = Depends(get_current_principal),
 ):
     """Trigger LLM classification across all sections of an RFP.
 
@@ -661,9 +774,19 @@ def classify_rfp(
     reported in the `X-LLM-Engine` / `X-LLM-Model` response headers so the UI can
     show whether output came from a live provider or the offline mock.
     """
-    cur = conn.execute("SELECT id FROM rfps WHERE id = ?;", (id,))
-    if not cur.fetchone():
+    enforce_ai_rate_limit(conn, principal, "classify")
+    cur = conn.execute("SELECT id, local_only FROM rfps WHERE id = ?;", (id,))
+    rfp_chk = cur.fetchone()
+    if not rfp_chk:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="RFP not found")
+
+    if rfp_chk["local_only"]:
+        eng, _, _ = resolve_engine("classification", conn=conn)
+        if eng not in ("local", "mock"):
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail=f"This RFP is locked to local models only; cloud provider '{eng}' is blocked.",
+            )
 
     cur_sec = conn.execute(
         "SELECT * FROM rfp_sections WHERE rfp_id = ? ORDER BY sort_order ASC, id ASC;",
@@ -687,12 +810,13 @@ def classify_rfp(
     if engine_meta.get("fallback_from"):
         response.headers["X-LLM-Fallback-From"] = engine_meta["fallback_from"]
 
-    # Clear existing classification-generated open questions for idempotency
+    # Clear existing UNRESOLVED classification-generated open questions for idempotency
+    # while preserving answers already resolved by SMEs.
     section_ids = [s["id"] for s in sections]
     if section_ids:
         placeholders = ",".join("?" * len(section_ids))
         conn.execute(
-            f"DELETE FROM open_questions WHERE rfp_id = ? AND section_id IN ({placeholders});",
+            f"DELETE FROM open_questions WHERE rfp_id = ? AND status = 'open' AND section_id IN ({placeholders});",
             [id] + section_ids,
         )
 
@@ -740,6 +864,7 @@ def classify_rfp(
             "suggested_default": sd,
         })
 
+    record_rfp_contributor(conn, id, principal, invalidate_approval=True, reason="Sections re-classified after approval")
     conn.commit()
     return response_items
 
@@ -753,6 +878,7 @@ def reorder_sections(
     id: int,
     payload: Dict[str, Any],
     conn: sqlite3.Connection = Depends(get_db),
+    principal: Principal = Depends(get_current_principal),
 ):
     """Update sort order for all sections in an RFP."""
     cur = conn.execute("SELECT id FROM rfps WHERE id = ?;", (id,))
@@ -765,6 +891,7 @@ def reorder_sections(
             "UPDATE rfp_sections SET sort_order = ? WHERE id = ? AND rfp_id = ?;",
             (idx + 1, sec_id, id),
         )
+    record_rfp_contributor(conn, id, principal, invalidate_approval=True, reason="Sections reordered after approval")
     conn.commit()
     return {"status": "ok", "reordered": len(section_ids)}
 
@@ -776,6 +903,7 @@ def update_section(
     section_id: int,
     payload: Dict[str, Any],
     conn: sqlite3.Connection = Depends(get_db),
+    principal: Principal = Depends(get_current_principal),
 ):
     """Manually override section classification, heading, draft content, or status."""
     cur = conn.execute(
@@ -827,6 +955,7 @@ def update_section(
         "final_content",
         "status",
         "sort_order",
+        "word_limit",
     ]
 
     updates = []
@@ -842,6 +971,43 @@ def update_section(
             f"UPDATE rfp_sections SET {', '.join(updates)} WHERE id = ? AND rfp_id = ?;",
             values,
         )
+        # Fields that appear in the client deliverable (exports render headings in section order).
+        # Changing any of them after approval must send the bid back for review.
+        client_visible_fields = ("heading", "sort_order", "draft_content", "final_content")
+
+        def _norm(v: Any) -> str:
+            return "" if v is None else str(v)
+
+        changed_fields = [f for f in client_visible_fields if f in payload and _norm(payload[f]) != _norm(section[f])]
+        if changed_fields:
+            changed_label = ", ".join(changed_fields)
+            import json as _json
+            cur_c = conn.execute("SELECT COALESCE(contributors_json, '[]') FROM rfps WHERE id = ?;", (id,)).fetchone()
+            try:
+                contribs = set(_json.loads(cur_c[0] or "[]")) if cur_c else set()
+            except Exception:
+                contribs = set()
+            if principal.email:
+                contribs.add(principal.email.lower())
+            conn.execute(
+                "UPDATE rfps SET last_edited_by = ?, contributors_json = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?;",
+                (principal.email, _json.dumps(sorted(contribs)), id),
+            )
+            rfp_app = conn.execute("SELECT approval_status FROM rfps WHERE id = ?;", (id,)).fetchone()
+            if rfp_app and rfp_app["approval_status"] == "approved":
+                conn.execute(
+                    "UPDATE rfps SET approval_status = 'in_review', approved_by = '', approved_at = NULL, updated_at = CURRENT_TIMESTAMP WHERE id = ?;",
+                    (id,),
+                )
+                record_audit_event(
+                    conn,
+                    principal,
+                    "rfp.approval_invalidated",
+                    "rfp",
+                    str(id),
+                    f"Section #{section_id} {changed_label} edited after approval",
+                )
+            record_audit_event(conn, principal, "rfp.section_edit", "rfp_section", str(section_id), f"Updated section {changed_label} in RFP #{id}")
         conn.commit()
 
     cur = conn.execute("SELECT * FROM rfp_sections WHERE id = ?;", (section_id,))
@@ -853,6 +1019,7 @@ def add_section(
     id: int,
     payload: Dict[str, Any],
     conn: sqlite3.Connection = Depends(get_db),
+    principal: Principal = Depends(get_current_principal),
 ):
     """Add a new custom section to an RFP."""
     cur = conn.execute("SELECT id FROM rfps WHERE id = ?;", (id,))
@@ -880,6 +1047,7 @@ def add_section(
         (id, heading, original_text, classification, sort_order),
     )
     new_id = cur_ins.lastrowid
+    record_rfp_contributor(conn, id, principal, invalidate_approval=True, reason="Section added after approval")
     conn.commit()
 
     cur_new = conn.execute("SELECT * FROM rfp_sections WHERE id = ?;", (new_id,))
@@ -891,6 +1059,7 @@ def delete_section(
     id: int,
     section_id: int,
     conn: sqlite3.Connection = Depends(get_db),
+    principal: Principal = Depends(get_current_principal),
 ):
     """Delete a section from an RFP."""
     cur = conn.execute("SELECT id FROM rfp_sections WHERE id = ? AND rfp_id = ?;", (section_id, id))
@@ -898,6 +1067,7 @@ def delete_section(
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Section not found on specified RFP")
 
     conn.execute("DELETE FROM rfp_sections WHERE id = ? AND rfp_id = ?;", (section_id, id))
+    record_rfp_contributor(conn, id, principal, invalidate_approval=True, reason="Section deleted after approval")
     conn.commit()
     return {"status": "deleted", "id": section_id}
 
@@ -911,6 +1081,7 @@ def create_rfp_note(
     id: int,
     payload: Union[NoteCreate, Dict[str, Any]],
     conn: sqlite3.Connection = Depends(get_db),
+    principal: Principal = Depends(get_current_principal),
 ):
     """Create a note for an entire RFP or a specific section."""
     cur = conn.execute("SELECT id FROM rfps WHERE id = ?;", (id,))
@@ -944,6 +1115,7 @@ def create_rfp_note(
         "INSERT INTO rfp_notes (rfp_id, section_id, raw_content) VALUES (?, ?, ?);",
         (id, section_id, raw_content.strip()),
     )
+    record_rfp_contributor(conn, id, principal, invalidate_approval=True, reason="Note added after approval")
     conn.commit()
 
     note_id = cur_ins.lastrowid
@@ -973,6 +1145,7 @@ def delete_rfp_note(
     id: int,
     note_id: int,
     conn: sqlite3.Connection = Depends(get_db),
+    principal: Principal = Depends(get_current_principal),
 ):
     """Delete a note associated with an RFP (F17)."""
     cur = conn.execute("SELECT id FROM rfps WHERE id = ?;", (id,))
@@ -984,6 +1157,7 @@ def delete_rfp_note(
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Note not found for this RFP")
 
     conn.execute("DELETE FROM rfp_notes WHERE id = ? AND rfp_id = ?;", (note_id, id))
+    record_rfp_contributor(conn, id, principal, invalidate_approval=True, reason="Note deleted after approval")
     conn.commit()
     return {"deleted": note_id}
 
@@ -997,8 +1171,10 @@ def generate_section_draft(
     id: int,
     section_id: int,
     conn: sqlite3.Connection = Depends(get_db),
+    principal: Principal = Depends(get_current_principal),
 ):
     """Generate first-draft response for a section combining RAG, pricing, and notes via call_model."""
+    enforce_ai_rate_limit(conn, principal, "generate")
     cur = conn.execute("SELECT * FROM rfp_sections WHERE id = ? AND rfp_id = ?;", (section_id, id))
     section = cur.fetchone()
     if not section:
@@ -1015,23 +1191,34 @@ def generate_section_draft(
     cur_sec = conn.execute("SELECT raw_content FROM rfp_notes WHERE rfp_id = ? AND section_id = ? ORDER BY id ASC;", (id, section_id))
     sec_notes = cur_sec.fetchall()
 
-    # Get settings
-    cur_set = conn.execute("SELECT tone_of_voice_prompt, system_prompt FROM settings WHERE id = 1;")
+    # Get settings & build effective house tone (with {{agency_name}}, UK English, banned clichés, won TOV exemplars)
+    from app.services.learning import build_effective_tone_prompt, get_applicable_learnings
+    cur_set = conn.execute("SELECT * FROM settings WHERE id = 1;")
     settings_row = cur_set.fetchone()
-    tone_prompt = (settings_row["tone_of_voice_prompt"] or "").strip() if settings_row else ""
-    system_prompt = (settings_row["system_prompt"] or "").strip() if settings_row else ""
+    settings_dict = dict(settings_row) if settings_row else {}
+    system_prompt = (settings_dict.get("system_prompt") or "").strip()
     if not system_prompt:
         from app.models import DEFAULT_SYSTEM_PROMPT
         system_prompt = DEFAULT_SYSTEM_PROMPT
 
-    full_system_prompt = system_prompt
-    if tone_prompt:
-        full_system_prompt = f"{system_prompt}\n\nTone of Voice Instructions:\n{tone_prompt}"
-
+    rfp_service_ids = [
+        int(r["service_id"])
+        for r in conn.execute("SELECT service_id FROM rfp_services WHERE rfp_id = ?;", (id,)).fetchall()
+    ]
     classification = (section["classification"] or "boilerplate").lower()
     heading = section["heading"] or f"Section {section_id}"
     req_text = (section["original_text"] or "").strip()
     provenance = []
+    tone_prompt = ""
+    tov_exemplars = []
+    applicable_learnings = []
+    if classification != "pricing":
+        tone_prompt, tov_exemplars = build_effective_tone_prompt(conn, settings_dict, service_ids=rfp_service_ids)
+        applicable_learnings, _ = get_applicable_learnings(conn, rfp_id=id, service_ids=rfp_service_ids, limit=5)
+
+    full_system_prompt = system_prompt
+    if tone_prompt:
+        full_system_prompt = f"{system_prompt}\n\nTone of Voice Instructions:\n{tone_prompt}"
 
     # 1. Open question resolutions
     cur_rq = conn.execute(
@@ -1046,22 +1233,35 @@ def generate_section_draft(
     rag_text = None
 
     if classification == "pricing":
-        from app.services.pricing import get_pricing_for_rfp, format_pricing_schedule
-        prices = get_pricing_for_rfp(conn, id, section["original_text"])
-        if prices:
-            pricing_text = format_pricing_schedule(prices)
+        has_builder_lines = conn.execute(
+            "SELECT COUNT(*) FROM rfp_price_lines WHERE rfp_id = ?;", (id,)
+        ).fetchone()[0] > 0
+        if has_builder_lines:
+            from app.api.rfp_extras import _render_commercial_markdown, compute_rfp_pricing
+            builder_pricing = compute_rfp_pricing(conn, rfp)
+            pricing_text = _render_commercial_markdown(builder_pricing)
             provenance.append({
                 "source": "pricing",
                 "text": "commercial quotation",
-                "reference": "Structured price_items schedule",
+                "reference": "RFP Pricing Builder schedule (case-by-case overrides/VAT)",
             })
         else:
-            pricing_text = "[MORE INFO REQUIRED: Missing pricing data for requested services]"
-            provenance.append({
-                "source": "gap",
-                "text": "missing pricing",
-                "reference": "Missing pricing rate items",
-            })
+            from app.services.pricing import get_pricing_for_rfp, format_pricing_schedule
+            prices = get_pricing_for_rfp(conn, id, section["original_text"])
+            if prices:
+                pricing_text = format_pricing_schedule(prices)
+                provenance.append({
+                    "source": "pricing",
+                    "text": "commercial quotation",
+                    "reference": "Structured price_items schedule",
+                })
+            else:
+                pricing_text = "[MORE INFO REQUIRED: Missing pricing data for requested services]"
+                provenance.append({
+                    "source": "gap",
+                    "text": "missing pricing",
+                    "reference": "Missing pricing rate items",
+                })
 
     elif classification == "boilerplate":
         from app.services.vector_store import retrieve_boilerplate
@@ -1106,26 +1306,48 @@ def generate_section_draft(
                 sync_vector_store_from_db(conn)
             vs_results = vs.search(
                 query=f"{heading} {req_text[:200]}",
-                n_results=3,
+                limit=3,
                 weight_won=weight_won,
                 weight_lost=weight_lost,
             )
+            from app.services.vector_store import kb_document_is_prompt_eligible
+            vs_results = [
+                vr for vr in (vs_results or [])
+                if kb_document_is_prompt_eligible(conn, vr.get("id") or vr.get("doc_id"))
+            ]
             if vs_results:
                 rag_parts = []
                 for vr in vs_results[:3]:
-                    rag_parts.append(vr.get("content", "").strip())
+                    doc_id_val = vr.get("id") or vr.get("doc_id") or "?"
+                    meta_row = conn.execute(
+                        "SELECT COALESCE(client_nameable, 1) AS cn, COALESCE(accreditation_expiry, '') AS exp, COALESCE(key_metrics, '') AS km FROM kb_documents WHERE id = ?;",
+                        (doc_id_val,),
+                    ).fetchone() if str(doc_id_val).isdigit() else None
+                    prefixes = []
+                    if meta_row and not bool(meta_row["cn"]):
+                        prefixes.append("[NDA: Do NOT name this client in the draft — describe anonymously by sector]")
+                    if meta_row and meta_row["exp"]:
+                        prefixes.append(f"[Accreditation expiry: {meta_row['exp']}]")
+                    if meta_row and meta_row["km"]:
+                        prefixes.append(f"[Verified metrics: {meta_row['km']}]")
+                    prefix_str = ("\n".join(prefixes) + "\n") if prefixes else ""
+                    rag_parts.append(prefix_str + vr.get("content", "").strip())
                     provenance.append({
                         "source": "rag",
                         "text": vr.get("title", "KB Match"),
-                        "reference": f"KB Document #{vr.get('doc_id', '?')} ({vr.get('title', 'Untitled')})",
+                        "reference": f"KB Document #{doc_id_val} ({vr.get('title', 'Untitled')})",
                     })
                 rag_text = "\n\n---\n\n".join(rag_parts)
-        except Exception:
-            pass  # Fall through to SQL fallback below
+        except Exception as exc:
+            logger.warning("Vector store search failed during draft generation for RFP %s section %s: %s", id, section_id, exc)
 
-        # SQL fallback: grab first won proposal if vector store returned nothing
+        # SQL fallback: grab first non-excluded won proposal if vector store returned nothing
         if not rag_text:
-            cur_won = conn.execute("SELECT * FROM kb_documents WHERE type = 'past_proposal' AND outcome = 'won' ORDER BY id ASC LIMIT 1;")
+            from app.models import KB_SOURCE_NOT_NDA_LOCKED_SQL
+            cur_won = conn.execute(
+                "SELECT * FROM kb_documents WHERE type = 'past_proposal' AND outcome = 'won' AND COALESCE(exclude_from_learning, 0) = 0 "
+                f"AND {KB_SOURCE_NOT_NDA_LOCKED_SQL} ORDER BY id ASC LIMIT 1;"
+            )
             won_doc = cur_won.fetchone()
             if won_doc:
                 rag_text = won_doc["content"].strip()
@@ -1172,12 +1394,17 @@ def generate_section_draft(
     budget_type_str = rfp_dict.get("budget_type") or "fixed"
     commercial_context = f"Client: {rfp_dict.get('client_name', 'Client')}\nTarget Budget: {budget_val} ({budget_type_str})"
     if rfp_dict.get("budget_notes"):
-        commercial_context += f"\nCommercial & Discount Instructions: {rfp_dict['budget_notes']}"
+        commercial_context += (
+            f"\nInternal Commercial Guidance (NEVER quote internal ceilings, margins, or discount notes verbatim to the client): "
+            f"{rfp_dict['budget_notes']}"
+        )
 
     prompt_sections = [
         f"RFP SECTION TO DRAFT:\nHeading: {heading}\nRequirement: {req_text}\nClassification: {classification.upper()}",
         f"PROJECT & COMMERCIAL CONTEXT:\n{commercial_context}",
     ]
+    if "word_limit" in section.keys() and section["word_limit"]:
+        prompt_sections.append(f"TARGET WORD LIMIT: Aim for at most {int(section['word_limit'])} words (stay concise and punchy).")
     if rag_text:
         prompt_sections.append(f"RETRIEVED REFERENCE MATERIAL (RAG):\n{rag_text}")
     if pricing_text:
@@ -1186,8 +1413,34 @@ def generate_section_draft(
         prompt_sections.append(f"BOILERPLATE COMPANY INFORMATION:\n{boilerplate_text}")
     if notes_parts:
         prompt_sections.append("ACCOUNT MANAGER NOTES & RESOLUTIONS:\n" + "\n".join(notes_parts))
+    for ex in tov_exemplars:
+        provenance.append({
+            "source": "rag",
+            "text": f"Won TOV exemplar: {ex['title']}",
+            "reference": f"KB Document #{ex['kb_document_id']} (tone exemplar — style only)",
+        })
+    if applicable_learnings:
+        lesson_lines = []
+        for lrn in applicable_learnings:
+            tag = "WIN PATTERN" if lrn["outcome"] == "won" else "ACTIONABLE LOSS LESSON"
+            lesson_lines.append(f"- [{tag} from {lrn['client_name']}]: {lrn['takeaway']}")
+            provenance.append({
+                "source": "rag",
+                "text": f"Past bid lesson ({lrn['outcome']}): {lrn['client_name']}",
+                "reference": f"RFP #{lrn['rfp_id']} feedback",
+            })
+        prompt_sections.append("LESSONS FROM PAST BIDS TO APPLY / AVOID REPEATING:\n" + "\n".join(lesson_lines))
 
     drafting_prompt = "\n\n".join(prompt_sections)
+
+    # Per-RFP NDA confidentiality lock: block cloud LLM calls when local_only is enabled.
+    if dict(rfp).get("local_only"):
+        eng, _, _ = resolve_engine("generation", conn=conn)
+        if eng not in ("local", "mock"):
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail=f"This RFP is locked to local models only; cloud provider '{eng}' is blocked.",
+            )
 
     # Dispatch to the LLM engine; live-provider failures surface as 502
     try:
@@ -1201,6 +1454,14 @@ def generate_section_draft(
         raise _provider_error(exc) from exc
     final_draft = raw_draft.strip()
 
+    # Deterministic pricing verification: if a live LLM alters or omits any exact £ figure,
+    # replace with the authoritative deterministic schedule (never leave contradictory figures).
+    if classification == "pricing" and pricing_text and "[MORE INFO REQUIRED:" not in pricing_text:
+        expected_amounts = re.findall(r"£[\d,]+\.\d{2}", pricing_text)
+        missing_amounts = [amt for amt in expected_amounts if amt not in final_draft]
+        if missing_amounts:
+            final_draft = pricing_text
+
     # Marker extraction & Open Question registration
     markers = re.findall(r"\[MORE INFO REQUIRED:\s*([^\]]+)\]", final_draft)
     for m in markers:
@@ -1211,11 +1472,14 @@ def generate_section_draft(
                 (id, section_id, m),
             )
 
-    sec_status = "resolved" if not markers else "drafted"
+    # Unreviewed AI drafts stay 'drafted'; only become 'resolved' automatically when
+    # regenerating after a human resolved open question(s) and zero gaps remain.
+    sec_status = "resolved" if (not markers and bool(resolved_questions)) else "drafted"
     conn.execute(
         "UPDATE rfp_sections SET draft_content = ?, status = ? WHERE id = ?;",
         (final_draft, sec_status, section_id),
     )
+    record_rfp_contributor(conn, id, principal, invalidate_approval=True, reason=f"Section #{section_id} draft regenerated after approval")
     conn.commit()
 
     return {
@@ -1237,12 +1501,14 @@ def generate_all_drafts(
     id: int,
     payload: Optional[Dict[str, Any]] = None,
     conn: sqlite3.Connection = Depends(get_db),
+    principal: Principal = Depends(get_current_principal),
 ):
     """Generate drafts for every section that has no draft yet (or all, with {"force": true}).
 
     Runs sequentially and reports per-section outcomes; a provider failure on one
     section does not abort the remainder.
     """
+    enforce_ai_rate_limit(conn, principal, "generate_all")
     cur = conn.execute("SELECT id FROM rfps WHERE id = ?;", (id,))
     if not cur.fetchone():
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="RFP not found")
@@ -1260,7 +1526,7 @@ def generate_all_drafts(
     results = []
     for sid in targets:
         try:
-            res = generate_section_draft(id, sid, conn)
+            res = generate_section_draft(id, sid, conn, principal=principal)
             results.append({"section_id": sid, "ok": True, "status": res["status"], "engine": res["engine"], "model": res["model"]})
         except HTTPException as exc:
             results.append({"section_id": sid, "ok": False, "error": str(exc.detail)})
@@ -1298,6 +1564,7 @@ def resolve_open_question(
     question_id: int,
     payload: Union[OpenQuestionUpdate, Dict[str, Any]],
     conn: sqlite3.Connection = Depends(get_db),
+    principal: Principal = Depends(get_current_principal),
 ):
     """Resolve an open question by providing resolution text."""
     cur = conn.execute("SELECT * FROM open_questions WHERE id = ? AND rfp_id = ?;", (question_id, id))
@@ -1331,6 +1598,7 @@ def resolve_open_question(
         "UPDATE open_questions SET status = ?, resolution = ? WHERE id = ?;",
         (status_val, resolution, question_id),
     )
+    record_rfp_contributor(conn, id, principal, invalidate_approval=True, reason=f"Open question #{question_id} updated after approval")
     conn.commit()
 
     cur = conn.execute("SELECT * FROM open_questions WHERE id = ?;", (question_id,))
@@ -1346,9 +1614,21 @@ def export_rfp(
     id: int,
     payload: Optional[Dict[str, Any]] = None,
     conn: sqlite3.Connection = Depends(get_db),
+    principal: Principal = Depends(get_current_principal),
 ):
     """Export finalized RFP to Google Docs (mock or live)."""
+    rfp_chk = conn.execute("SELECT * FROM rfps WHERE id = ?;", (id,)).fetchone()
+    if rfp_chk:
+        from app.api.rfp_extras import _enforce_export_gate
+        _enforce_export_gate(conn, rfp_chk, draft_watermark=False, strip_markers=False)
     export_mode = (payload or {}).get("export_mode")
-    return execute_export(conn, id, export_mode)
+    mark_submitted = bool((payload or {}).get("mark_submitted", False))
+    res = execute_export(conn, id, export_mode, mark_submitted=mark_submitted)
+    if isinstance(res, dict):
+        mode_val = res.get("mode", export_mode or "auto")
+    else:
+        mode_val = f"status={getattr(res, 'status_code', 'unknown')}"
+    record_audit_event(conn, principal, "rfp.export_gdoc", "rfp", str(id), f"Exported Google Doc ({mode_val})")
+    return res
 
 

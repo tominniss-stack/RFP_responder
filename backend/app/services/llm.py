@@ -3,7 +3,9 @@
 Supports:
 1. Anthropic Claude (/v1/messages)
 2. Google Gemini (/v1beta/models/{model}:generateContent)
-3. A deterministic keyword-matching mock engine for offline use and tests.
+3. Groq (/openai/v1/chat/completions)
+4. Local / OpenAI-compatible endpoints (Ollama, LM Studio, vLLM, etc.)
+5. A deterministic keyword-matching mock engine for offline use and tests.
 
 Engine selection is explicit and never silent: when a live provider is configured
 and fails, the error is raised as `LLMProviderError` so callers can surface it
@@ -12,11 +14,14 @@ reported alongside the result via `call_model_with_meta()`.
 """
 
 import json
+import ipaddress
 import os
 import re
+import socket
 import sqlite3
 from typing import Any, Dict, List, Literal, Optional, Tuple
 import urllib.error
+import urllib.parse
 import urllib.request
 
 from app.database import get_db_connection
@@ -160,7 +165,7 @@ def call_claude_api(api_key: str, model: str, prompt: str, system_prompt: Option
     req = urllib.request.Request(url, data=data_bytes, headers=headers, method="POST")
 
     try:
-        with urllib.request.urlopen(req, timeout=30.0) as resp:
+        with _SAFE_OPENER.open(req, timeout=90.0) as resp:
             body = json.loads(resp.read().decode("utf-8"))
     except urllib.error.HTTPError as exc:
         detail = exc.read().decode("utf-8", errors="replace")[:500] if hasattr(exc, "read") else str(exc)
@@ -178,14 +183,15 @@ def call_claude_api(api_key: str, model: str, prompt: str, system_prompt: Option
 
 def call_gemini_api(api_key: str, model: str, prompt: str, system_prompt: Optional[str] = None) -> str:
     """Dispatches prompt to Google Gemini generateContent API."""
-    clean_model = model.replace("models/", "")
-    url = f"https://generativelanguage.googleapis.com/v1beta/models/{clean_model}:generateContent?key={api_key}"
-    headers = {"Content-Type": "application/json"}
+    clean_model = (model or "").replace("models/", "").strip()
+    if not re.fullmatch(r"[A-Za-z0-9._:-]+", clean_model):
+        raise LLMProviderError("Gemini", model, "invalid Gemini model identifier")
+    url = f"https://generativelanguage.googleapis.com/v1beta/models/{clean_model}:generateContent"
+    headers = {"Content-Type": "application/json", "x-goog-api-key": api_key}
 
     contents = [{"parts": [{"text": prompt}]}]
     payload: Dict[str, Any] = {
         "contents": contents,
-        "generationConfig": {"temperature": 0.2},
     }
     if system_prompt:
         payload["systemInstruction"] = {"parts": [{"text": system_prompt}]}
@@ -194,7 +200,7 @@ def call_gemini_api(api_key: str, model: str, prompt: str, system_prompt: Option
     req = urllib.request.Request(url, data=data_bytes, headers=headers, method="POST")
 
     try:
-        with urllib.request.urlopen(req, timeout=30.0) as resp:
+        with _SAFE_OPENER.open(req, timeout=90.0) as resp:
             body = json.loads(resp.read().decode("utf-8"))
     except urllib.error.HTTPError as exc:
         detail = exc.read().decode("utf-8", errors="replace")[:500] if hasattr(exc, "read") else str(exc)
@@ -212,6 +218,275 @@ def call_gemini_api(api_key: str, model: str, prompt: str, system_prompt: Option
     raise LLMProviderError("Gemini", model, "response contained no text content")
 
 
+GROQ_BASE_URL = "https://api.groq.com/openai/v1"
+DEFAULT_LOCAL_BASE_URL = "http://127.0.0.1:11434/v1"
+
+_BLOCKED_METADATA_HOSTS = {"metadata.google.internal", "metadata.goog", "instance-data"}
+_CGNAT_NET = ipaddress.IPv4Network("100.64.0.0/10")
+_AWS_IPV6_IMDS_NET = ipaddress.IPv6Network("fd00:ec2::/112")
+_OBFUSCATED_IPV4_RE = re.compile(r"^(?:0x[0-9a-f]+|\d+)(?:\.(?:0x[0-9a-f]+|\d+)){0,3}$", re.IGNORECASE)
+
+
+def _is_canonical_ipv4(host: str) -> bool:
+    try:
+        return str(ipaddress.IPv4Address(host)) == host
+    except ValueError:
+        return False
+
+
+class _NoRedirectHandler(urllib.request.HTTPRedirectHandler):
+    """Block HTTP redirects on outbound LLM/discovery requests to prevent SSRF bypasses."""
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        raise urllib.error.HTTPError(req.full_url, code, f"Redirect blocked ({code})", headers, fp)
+
+
+_SAFE_OPENER = urllib.request.build_opener(_NoRedirectHandler)
+
+
+def validate_outbound_url(base_url: str, *, allow_loopback: bool = True) -> str:
+    """Validate an outbound LLM/CRM/OIDC endpoint URL against SSRF vectors.
+
+    - Requires https:// when allow_loopback=False (never send Bearer/API keys over plaintext HTTP).
+    - Rejects embedded URL userinfo (user:pass@host).
+    - Strips trailing FQDN dots before checking cloud metadata hostnames.
+    - Blocks link-local, unspecified, multicast, reserved, and AWS IPv6 IMDS (fd00:ec2::/112) always.
+    - Rejects non-canonical numeric IPv4 literals (including inside ::ffff:...).
+    - Loopback/private/CGNAT is allowed only for explicit local-model servers (allow_loopback=True).
+    """
+    cleaned = (base_url or "").strip().rstrip("/")
+    parsed = urllib.parse.urlparse(cleaned)
+    allowed_schemes = ("http", "https") if allow_loopback else ("https",)
+    if parsed.scheme not in allowed_schemes or not parsed.hostname:
+        req_msg = "http:// or https://" if allow_loopback else "https://"
+        raise ValueError(f"Base URL must use {req_msg} and include a valid hostname.")
+    if parsed.username is not None or parsed.password is not None:
+        raise ValueError("Embedded credentials in outbound URL are not allowed.")
+
+    host = parsed.hostname.lower().strip("[]").rstrip(".")
+    if not host:
+        raise ValueError("Outbound URL hostname is invalid.")
+    if host in _BLOCKED_METADATA_HOSTS:
+        raise ValueError(f"Blocked metadata hostname: {host}")
+
+    # Reject octal/hex/decimal/shorthand numeric IPv4 bypasses (both standalone and inside ::ffff:...)
+    if _OBFUSCATED_IPV4_RE.fullmatch(host) and not _is_canonical_ipv4(host):
+        raise ValueError(f"Non-canonical numeric IP hostname is not allowed: {host}")
+    if host.startswith("::ffff:") and "." in host:
+        mapped_tail = host.split("::ffff:", 1)[1]
+        if not _is_canonical_ipv4(mapped_tail):
+            raise ValueError(f"Non-canonical IPv4-mapped IPv6 hostname is not allowed: {host}")
+
+    # Direct IP literal check
+    try:
+        ip = ipaddress.ip_address(host)
+        ips = [ip]
+    except ValueError:
+        ips = []
+        try:
+            for info in socket.getaddrinfo(host, None):
+                addr = info[4][0]
+                try:
+                    ips.append(ipaddress.ip_address(addr))
+                except ValueError:
+                    continue
+        except socket.gaierror:
+            pass
+
+    for raw_ip in ips:
+        ip = raw_ip.ipv4_mapped if isinstance(raw_ip, ipaddress.IPv6Address) and raw_ip.ipv4_mapped else raw_ip
+        if (
+            ip.is_link_local
+            or ip.is_unspecified
+            or ip.is_multicast
+            or ip.is_reserved
+            or (isinstance(ip, ipaddress.IPv6Address) and ip in _AWS_IPV6_IMDS_NET)
+        ):
+            raise ValueError(f"Outbound target IP is not allowed: {raw_ip}")
+        if not allow_loopback and (
+            ip.is_loopback
+            or ip.is_private
+            or (isinstance(ip, ipaddress.IPv4Address) and ip in _CGNAT_NET)
+        ):
+            raise ValueError(f"Private/loopback/CGNAT target IP is not allowed: {raw_ip}")
+
+    return cleaned
+
+
+def call_openai_compatible_api(
+    base_url: str,
+    model: str,
+    prompt: str,
+    system_prompt: Optional[str] = None,
+    api_key: str = "",
+    provider_label: str = "OpenAI-compatible",
+) -> str:
+    """Dispatches prompt to an OpenAI-compatible /chat/completions endpoint (Groq, Ollama, LM Studio, vLLM)."""
+    is_groq = provider_label.lower() == "groq"
+    try:
+        clean_base = validate_outbound_url(base_url or DEFAULT_LOCAL_BASE_URL, allow_loopback=not is_groq)
+    except ValueError as exc:
+        raise LLMProviderError(provider_label, model, f"Unsafe endpoint URL: {exc}") from exc
+    url = f"{clean_base}/chat/completions"
+    headers = {"Content-Type": "application/json"}
+    if api_key and api_key.strip():
+        headers["Authorization"] = f"Bearer {api_key.strip()}"
+
+    messages: List[Dict[str, str]] = []
+    if system_prompt:
+        messages.append({"role": "system", "content": system_prompt})
+    messages.append({"role": "user", "content": prompt})
+
+    payload: Dict[str, Any] = {
+        "model": model,
+        "messages": messages,
+    }
+
+    data_bytes = json.dumps(payload).encode("utf-8")
+    req = urllib.request.Request(url, data=data_bytes, headers=headers, method="POST")
+
+    try:
+        with _SAFE_OPENER.open(req, timeout=60.0) as resp:
+            body = json.loads(resp.read().decode("utf-8"))
+    except urllib.error.HTTPError as exc:
+        detail = exc.read().decode("utf-8", errors="replace")[:500] if hasattr(exc, "read") else str(exc)
+        raise LLMProviderError(provider_label, model, f"HTTP {exc.code}: {detail}") from exc
+    except (urllib.error.URLError, TimeoutError, OSError) as exc:
+        raise LLMProviderError(provider_label, model, str(exc)) from exc
+    except ValueError as exc:
+        raise LLMProviderError(provider_label, model, f"invalid JSON response: {exc}") from exc
+
+    choices = body.get("choices", [])
+    if choices and isinstance(choices, list):
+        msg = choices[0].get("message", {})
+        if isinstance(msg, dict) and msg.get("content"):
+            return str(msg["content"])
+    raise LLMProviderError(provider_label, model, "response contained no message content")
+
+
+def list_provider_models(
+    provider: str,
+    api_key: str = "",
+    base_url: str = "",
+) -> Tuple[List[Dict[str, str]], str, Optional[str]]:
+    """Fetch available models directly from the selected provider's API.
+
+    Returns (models, source, error) where models is a list of {'id': ..., 'label': ...}.
+    """
+    prov = (provider or "").strip().lower()
+    key = (api_key or "").strip()
+
+    if prov == "mock":
+        return [{"id": MOCK_MODEL_NAME, "label": "Mock deterministic (offline)"}], "live", None
+
+    try:
+        if prov == "gemini":
+            if not key:
+                return [], "missing_key", "Enter and save a Gemini API key to load available models."
+            url = "https://generativelanguage.googleapis.com/v1beta/models"
+            req = urllib.request.Request(
+                url,
+                headers={"Accept": "application/json", "x-goog-api-key": key},
+                method="GET",
+            )
+            with _SAFE_OPENER.open(req, timeout=15.0) as resp:
+                body = json.loads(resp.read().decode("utf-8"))
+            models: List[Dict[str, str]] = []
+            for item in body.get("models", []):
+                methods = item.get("supportedGenerationMethods", [])
+                if methods and "generateContent" not in methods:
+                    continue
+                raw_name = str(item.get("name", ""))
+                model_id = raw_name.replace("models/", "").strip()
+                if not model_id:
+                    continue
+                display = str(item.get("displayName", "")).strip()
+                label = f"{display} ({model_id})" if display and display != model_id else model_id
+                models.append({"id": model_id, "label": label})
+            # Bubble gemini-flash-latest & latest flash models to the top
+            models.sort(key=lambda m: (0 if m["id"] == "gemini-flash-latest" else (1 if "flash" in m["id"] else 2), m["id"]))
+            return models, "live", None
+
+        if prov == "claude":
+            if not key:
+                return [], "missing_key", "Enter and save an Anthropic API key to load available models."
+            url = "https://api.anthropic.com/v1/models"
+            req = urllib.request.Request(
+                url,
+                headers={
+                    "x-api-key": key,
+                    "anthropic-version": "2023-06-01",
+                    "Accept": "application/json",
+                },
+                method="GET",
+            )
+            with _SAFE_OPENER.open(req, timeout=15.0) as resp:
+                body = json.loads(resp.read().decode("utf-8"))
+            models = []
+            for item in body.get("data", []):
+                model_id = str(item.get("id", "")).strip()
+                if not model_id:
+                    continue
+                display = str(item.get("display_name", "")).strip()
+                label = f"{display} ({model_id})" if display and display != model_id else model_id
+                models.append({"id": model_id, "label": label})
+            return models, "live", None
+
+        if prov == "groq":
+            if not key:
+                return [], "missing_key", "Enter and save a Groq API key to load available models."
+            url = f"{GROQ_BASE_URL}/models"
+            req = urllib.request.Request(
+                url,
+                headers={"Authorization": f"Bearer {key}", "Accept": "application/json"},
+                method="GET",
+            )
+            with _SAFE_OPENER.open(req, timeout=15.0) as resp:
+                body = json.loads(resp.read().decode("utf-8"))
+            models = []
+            for item in body.get("data", []):
+                model_id = str(item.get("id", "")).strip()
+                if not model_id:
+                    continue
+                owner = str(item.get("owned_by", "")).strip()
+                label = f"{model_id} ({owner})" if owner else model_id
+                models.append({"id": model_id, "label": label})
+            models.sort(key=lambda m: m["id"])
+            return models, "live", None
+
+        if prov == "local":
+            try:
+                clean_base = validate_outbound_url(base_url or DEFAULT_LOCAL_BASE_URL, allow_loopback=True)
+            except ValueError as exc:
+                return [], "error", f"Unsafe local base URL: {exc}"
+            url = f"{clean_base}/models"
+            headers = {"Accept": "application/json"}
+            if key:
+                headers["Authorization"] = f"Bearer {key}"
+            req = urllib.request.Request(url, headers=headers, method="GET")
+            with _SAFE_OPENER.open(req, timeout=5.0) as resp:
+                body = json.loads(resp.read().decode("utf-8"))
+            models = []
+            for item in body.get("data", []):
+                model_id = str(item.get("id", "")).strip()
+                if not model_id:
+                    continue
+                models.append({"id": model_id, "label": model_id})
+            models.sort(key=lambda m: m["id"])
+            return models, "live", None
+
+        return [], "error", f"Unsupported provider: {provider}"
+
+    except urllib.error.HTTPError as exc:
+        return [], "error", f"{prov} returned HTTP {exc.code}."
+    except (urllib.error.URLError, TimeoutError, OSError) as exc:
+        if prov == "local":
+            return [], "error", f"Could not reach local model server at {base_url or DEFAULT_LOCAL_BASE_URL}: {exc}"
+        return [], "error", f"Network error loading {prov} models: {exc}"
+    except ValueError as exc:
+        return [], "error", f"Invalid JSON from {prov} models endpoint: {exc}"
+
+
 def get_current_settings(conn: Optional[sqlite3.Connection] = None) -> Dict[str, Any]:
     """Retrieve settings record from database."""
     close_after = False
@@ -222,9 +497,29 @@ def get_current_settings(conn: Optional[sqlite3.Connection] = None) -> Dict[str,
     try:
         cur = conn.execute("SELECT * FROM settings WHERE id = 1;")
         row = cur.fetchone()
-        if row:
-            return dict(row)
-        return {}
+        data = dict(row) if row else {}
+        from app.services.crypto import decrypt_secret
+        for col in ("claude_api_key", "gemini_api_key", "groq_api_key", "local_api_key", "hubspot_api_key"):
+            if data.get(col):
+                data[col] = decrypt_secret(data[col])
+
+        # Environment-managed integration overrides (ops/admin .env takes precedence over DB)
+        env_overrides = {
+            "claude_api_key": ("CLAUDE_API_KEY", "ANTHROPIC_API_KEY"),
+            "gemini_api_key": ("GEMINI_API_KEY", "GOOGLE_API_KEY"),
+            "groq_api_key": ("GROQ_API_KEY",),
+            "local_base_url": ("LOCAL_BASE_URL",),
+            "local_api_key": ("LOCAL_API_KEY",),
+            "hubspot_api_key": ("HUBSPOT_API_KEY",),
+            "hubspot_portal_id": ("HUBSPOT_PORTAL_ID",),
+        }
+        for col, env_names in env_overrides.items():
+            for env_name in env_names:
+                val = os.environ.get(env_name, "").strip()
+                if val:
+                    data[col] = val
+                    break
+        return data
     finally:
         if close_after:
             conn.close()
@@ -236,31 +531,49 @@ def resolve_engine(
 ) -> Tuple[str, str, str]:
     """Decide which engine will serve a task.
 
-    Returns (engine, model, api_key) where engine is one of 'mock' | 'claude' | 'gemini'.
+    Returns (engine, model, api_key) where engine is one of:
+      'mock' | 'claude' | 'gemini' | 'groq' | 'local'
     The mock engine is chosen when:
       - MOCK_LLM=1 or TEST_MODE=1 is set in the environment, or
-      - the configured model is the explicit mock model, or
-      - no API key is configured for the provider implied by the model name.
+      - the configured provider/model is explicitly mock, or
+      - no API key is configured for the selected cloud provider.
     """
     if os.environ.get("MOCK_LLM") == "1" or os.environ.get("TEST_MODE") == "1":
         return "mock", MOCK_MODEL_NAME, ""
 
     settings = get_current_settings(conn)
     default_model = DEFAULT_CLASSIFICATION_MODEL if task_type == "classification" else DEFAULT_GENERATION_MODEL
-    key_name = "classification_model" if task_type == "classification" else "generation_model"
-    model = (settings.get(key_name) or default_model).strip()
+    model_key = "classification_model" if task_type == "classification" else "generation_model"
+    prov_key = "classification_provider" if task_type == "classification" else "generation_provider"
+
+    provider = (settings.get(prov_key) or "auto").strip().lower()
+    model = (settings.get(model_key) or default_model).strip()
     lowered = model.lower()
 
-    if lowered == MOCK_MODEL_NAME or lowered.startswith("mock"):
+    if provider == "mock" or lowered == MOCK_MODEL_NAME or lowered.startswith("mock"):
         return "mock", MOCK_MODEL_NAME, ""
 
     claude_key = (settings.get("claude_api_key") or "").strip()
     gemini_key = (settings.get("gemini_api_key") or "").strip()
+    groq_key = (settings.get("groq_api_key") or "").strip()
+    local_key = (settings.get("local_api_key") or "").strip()
 
+    if provider == "claude":
+        return ("claude", model, claude_key) if claude_key else ("mock", MOCK_MODEL_NAME, "")
+    if provider == "gemini":
+        return ("gemini", model, gemini_key) if gemini_key else ("mock", MOCK_MODEL_NAME, "")
+    if provider == "groq":
+        return ("groq", model, groq_key) if groq_key else ("mock", MOCK_MODEL_NAME, "")
+    if provider == "local":
+        return "local", model, local_key
+
+    # 'auto' legacy fallback: infer provider from model name
     if "claude" in lowered and claude_key:
         return "claude", model, claude_key
     if ("gemini" in lowered or "google" in lowered) and gemini_key:
         return "gemini", model, gemini_key
+    if any(tok in lowered for tok in ("groq", "llama", "mixtral")) and groq_key:
+        return "groq", model, groq_key
     return "mock", MOCK_MODEL_NAME, ""
 
 
@@ -282,6 +595,32 @@ def call_model_with_meta(
         return call_claude_api(api_key, model, prompt, system_prompt), meta
     if engine == "gemini":
         return call_gemini_api(api_key, model, prompt, system_prompt), meta
+    if engine == "groq":
+        return (
+            call_openai_compatible_api(
+                base_url=GROQ_BASE_URL,
+                model=model,
+                prompt=prompt,
+                system_prompt=system_prompt,
+                api_key=api_key,
+                provider_label="Groq",
+            ),
+            meta,
+        )
+    if engine == "local":
+        settings = get_current_settings(conn)
+        base_url = (settings.get("local_base_url") or DEFAULT_LOCAL_BASE_URL).strip()
+        return (
+            call_openai_compatible_api(
+                base_url=base_url,
+                model=model,
+                prompt=prompt,
+                system_prompt=system_prompt,
+                api_key=api_key,
+                provider_label="Local",
+            ),
+            meta,
+        )
     return _mock_dispatch(task_type, prompt, system_prompt=system_prompt), meta
 
 
@@ -381,8 +720,8 @@ def _mock_dispatch(
                 m_res = re.match(r"Resolved Open Question\s*#?\d*:\s*(.+)", line, re.IGNORECASE)
                 res_val = m_res.group(1).strip() if m_res else line
                 draft_paragraphs.append(f"Regarding {heading}: {res_val}")
-            elif "Section Note:" in line:
-                m_sn = re.match(r"Section Note:\s*(.+)", line, re.IGNORECASE)
+            elif re.match(r"^Section Note(?:\s*#\d+)?:", line, re.IGNORECASE):
+                m_sn = re.match(r"^Section Note(?:\s*#\d+)?:\s*(.+)", line, re.IGNORECASE)
                 val = m_sn.group(1).strip() if m_sn else line
                 if classification == "pricing":
                     draft_paragraphs.append(f"Commercial terms note: {val}")
@@ -392,8 +731,8 @@ def _mock_dispatch(
                     draft_paragraphs.append(f"Special requirement note: {val}")
                 else:
                     draft_paragraphs.append(f"Tailored delivery instruction: {val}")
-            elif "Whole-RFP Note:" in line:
-                m_wn = re.match(r"(?:Account Manager )?Whole-RFP Note:\s*(.+)", line, re.IGNORECASE)
+            elif re.match(r"^(?:Account Manager )?Whole-RFP Note(?:\s*#\d+)?:", line, re.IGNORECASE):
+                m_wn = re.match(r"^(?:Account Manager )?Whole-RFP Note(?:\s*#\d+)?:\s*(.+)", line, re.IGNORECASE)
                 val = m_wn.group(1).strip() if m_wn else line
                 if classification == "pricing":
                     draft_paragraphs.append(f"Commercial context: {val}")

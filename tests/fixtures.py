@@ -150,7 +150,7 @@ DEFAULT_TONE_PROMPT = """Write in Another Marketing Agency's house tone:
 
 # Default Settings
 DEFAULT_SETTINGS = {
-    "classification_model": "gemini-2.5-flash",
+    "classification_model": "gemini-3.1-flash-lite-preview",
     "generation_model": "claude-sonnet-4-5",
     "claude_api_key": "sk-ant-test-mock-key",
     "gemini_api_key": "AIzaSy-test-mock-key",

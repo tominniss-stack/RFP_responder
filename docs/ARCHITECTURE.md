@@ -210,7 +210,8 @@ Interactive docs at `/docs` (Swagger) and `/redoc` when the backend is running.
 
 | Variable | Default | Effect |
 |---|---|---|
-| `PORT` / `HOST` / `RELOAD` | `4010` / `0.0.0.0` / off | uvicorn |
+| `PORT` / `HOST` / `RELOAD` | `4010` / `127.0.0.1` / off | uvicorn |
+| `ALLOWED_HOSTS` | empty | extra hostnames accepted while `AUTH_MODE=disabled`, comma-separated (localhost and IP addresses always work) |
 | `DATABASE_PATH` | `backend/data/rfp_assistant.db` | SQLite file |
 | `MOCK_LLM` / `TEST_MODE` | unset | `1` forces the mock engine |
 | `CORS_ORIGINS` | empty | extra allowed origins, comma-separated |

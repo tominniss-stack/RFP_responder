@@ -5,6 +5,9 @@ on:
     branches: [main]
   pull_request:
 
+permissions:
+  contents: read
+
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
@@ -28,7 +31,7 @@ jobs:
           python-version: ${{ matrix.python }}
           cache: pip
           cache-dependency-path: backend/requirements.txt
-      - run: pip install -r backend/requirements.txt
+      - run: pip install -r backend/requirements-dev.txt
       - name: Backend unit tests
         working-directory: backend
         run: python -m pytest tests/ -q
@@ -48,6 +51,8 @@ jobs:
           cache: npm
           cache-dependency-path: frontend/package-lock.json
       - run: npm ci --prefix frontend
+      - name: Dependency audit (production)
+        run: npm audit --prefix frontend --omit=dev --audit-level=high
       - name: Design-token lint gates
         run: bash scripts/lint-theme.sh
       - name: Production build

@@ -1,5 +1,5 @@
 import React, { useState, useEffect, useCallback } from 'react';
-import { BookOpen, Search, Plus, Trash2, Upload, Award, Layers, Sparkles, ChevronDown, ChevronUp, RefreshCw, ExternalLink, Eye, Copy, Check, Sliders, TrendingUp, CheckCircle2, AlertCircle } from 'lucide-react';
+import { BookOpen, Search, Plus, Edit3, Trash2, Upload, Award, Layers, Sliders, ChevronDown, ChevronUp, RefreshCw, ExternalLink, Eye, Copy, Check, TrendingUp, CheckCircle2, AlertCircle } from 'lucide-react';
 import { api } from '../services/api';
 import { DocumentTypeBadge, OutcomeBadge } from '../components/Badge';
 import MarkdownRenderer from '../components/MarkdownRenderer';
@@ -8,9 +8,11 @@ import { useToast } from '../components/Toast';
 import { useConfirm } from '../components/ConfirmDialog';
 
 const BENCHMARK_QUERY = 'headless CMS architecture and digital marketing';
-const EMPTY_FORM = { title: '', type: 'past_proposal', outcome: 'won', content: '', service_ids: [] };
+const EMPTY_FORM = { title: '', type: 'case_study', outcome: 'n/a', content: '', service_ids: [], exclude_from_learning: false, sector: '', client_nameable: true, key_metrics: '', accreditation_expiry: '' };
 
-export default function KnowledgeBase() {
+export default function KnowledgeBase({ authStatus = null }) {
+  const userRole = authStatus?.user?.role || 'admin';
+  const canEditWeights = ['admin', 'brand_lead'].includes(userRole);
   const toast = useToast();
   const confirm = useConfirm();
 
@@ -26,7 +28,9 @@ export default function KnowledgeBase() {
   const [serviceFilter, setServiceFilter] = useState('');
 
   const [isModalOpen, setIsModalOpen] = useState(false);
+  const [editingDocId, setEditingDocId] = useState(null);
   const [inputMode, setInputMode] = useState('paste');
+  const [uploadFileObj, setUploadFileObj] = useState(null);
   const [formData, setFormData] = useState(EMPTY_FORM);
   const [formError, setFormError] = useState(null);
   const [submitting, setSubmitting] = useState(false);
@@ -102,16 +106,6 @@ export default function KnowledgeBase() {
     }
   }
 
-  function handleFileUpload(e) {
-    const file = e.target.files?.[0];
-    if (!file) return;
-    const baseTitle = file.name.replace(/\.[^/.]+$/, '').replace(/[-_]/g, ' ');
-    setFormData((prev) => ({ ...prev, title: prev.title || baseTitle }));
-    const reader = new FileReader();
-    reader.onload = (ev) => setFormData((prev) => ({ ...prev, content: String(ev.target.result || '') }));
-    reader.readAsText(file);
-  }
-
   function toggleFormService(sid) {
     setFormData((prev) => ({
       ...prev,
@@ -119,19 +113,88 @@ export default function KnowledgeBase() {
     }));
   }
 
+  function openCreateModal() {
+    setEditingDocId(null);
+    setFormData(EMPTY_FORM);
+    setFormError(null);
+    setInputMode('paste');
+    setIsModalOpen(true);
+  }
+
+  function openEditModal(doc) {
+    setEditingDocId(doc.id);
+    setFormData({
+      title: doc.title || '',
+      type: doc.type || 'case_study',
+      outcome: doc.outcome || 'n/a',
+      content: doc.content || '',
+      service_ids: Array.isArray(doc.services) ? doc.services : [],
+      exclude_from_learning: Boolean(doc.exclude_from_learning),
+      sector: doc.sector || '',
+      client_nameable: doc.client_nameable !== undefined ? Boolean(doc.client_nameable) : true,
+      key_metrics: doc.key_metrics || '',
+      accreditation_expiry: doc.accreditation_expiry || '',
+    });
+    setFormError(null);
+    setInputMode('paste');
+    setIsModalOpen(true);
+  }
+
+  async function handleFileUpload(e) {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    const lower = file.name.toLowerCase();
+    if (lower.endsWith('.pdf') || lower.endsWith('.docx')) {
+      setUploadFileObj(file);
+      if (!formData.title.trim()) {
+        setFormData((prev) => ({ ...prev, title: file.name.replace(/\.(pdf|docx)$/i, '').replace(/[_-]+/g, ' ') }));
+      }
+      setFormError(null);
+      toast.info(`Selected ${file.name} — click Save & index to extract text.`);
+      return;
+    }
+    setUploadFileObj(null);
+    const reader = new FileReader();
+    reader.onload = () => {
+      setFormData((prev) => ({
+        ...prev,
+        title: prev.title || file.name.replace(/\.(txt|md|markdown)$/i, '').replace(/[_-]+/g, ' '),
+        content: String(reader.result || ''),
+      }));
+    };
+    reader.readAsText(file);
+  }
+
   async function handleCreateSubmit(e) {
     e.preventDefault();
-    if (!formData.title.trim() || !formData.content.trim()) {
-      setFormError('Title and content are required.');
+    if (!formData.title.trim() || (!uploadFileObj && !formData.content.trim())) {
+      setFormError('Title and content (or a PDF/DOCX file) are required.');
       return;
     }
     setSubmitting(true);
     setFormError(null);
     try {
-      await api.createKBDocument(formData);
+      if (editingDocId) {
+        await api.updateKBDocument(editingDocId, formData);
+        toast.success('Document updated and re-indexed.');
+      } else if (uploadFileObj) {
+        const fd = new FormData();
+        fd.append('file', uploadFileObj);
+        fd.append('title', formData.title.trim());
+        fd.append('type', formData.type);
+        fd.append('outcome', formData.outcome);
+        fd.append('exclude_from_learning', formData.exclude_from_learning ? 'true' : 'false');
+        (formData.service_ids || []).forEach((sid) => fd.append('service_ids', String(sid)));
+        await api.uploadKBDocument(fd);
+        toast.success('Document extracted and indexed.');
+      } else {
+        await api.createKBDocument(formData);
+        toast.success('Document saved and indexed.');
+      }
       setIsModalOpen(false);
+      setEditingDocId(null);
+      setUploadFileObj(null);
       setFormData(EMPTY_FORM);
-      toast.success('Document saved and indexed.');
       await loadData();
     } catch (err) {
       setFormError(err.message || 'Failed to save document.');
@@ -218,7 +281,7 @@ export default function KnowledgeBase() {
           <h1 className="text-2xl sm:text-3xl font-bold text-ink tracking-tight">Knowledge base</h1>
           <p className="text-sm text-ink-muted mt-1">Past proposals, case studies, testimonials and boilerplate — retrieved with outcome-weighted ranking.</p>
         </div>
-        <button type="button" onClick={() => setIsModalOpen(true)} className="btn-primary self-start md:self-auto">
+        <button type="button" onClick={openCreateModal} className="btn-primary self-start md:self-auto">
           <Plus className="w-4 h-4" aria-hidden="true" />
           <span>Add document</span>
         </button>
@@ -256,7 +319,7 @@ export default function KnowledgeBase() {
           }}
           className={`tab -mb-px flex items-center gap-2 ${activeTab === 'inspector' ? 'tab-active' : ''}`}
         >
-          <Sparkles className="w-4 h-4" aria-hidden="true" />
+          <Sliders className="w-4 h-4" aria-hidden="true" />
           <span>Retrieval inspector</span>
         </button>
       </div>
@@ -330,13 +393,13 @@ export default function KnowledgeBase() {
             </p>
           ) : documents.length === 0 ? (
             <div className="card text-center py-12 px-6 border-2 border-dashed border-border-strong max-w-2xl mx-auto my-8">
-              <div className="w-16 h-16 bg-accent-soft text-accent rounded-full flex items-center justify-center mx-auto mb-4">
+              <div className="w-12 h-12 text-ink-muted flex items-center justify-center mx-auto mb-3">
                 <BookOpen className="w-8 h-8" aria-hidden="true" />
               </div>
               <h2 className="text-xl font-bold text-ink mb-2">The knowledge base is empty</h2>
               <p className="text-sm text-ink-muted max-w-md mx-auto mb-6">Add your own credentials and case studies, or load the sample documents to see retrieval and provenance in action.</p>
               <div className="flex flex-col sm:flex-row items-center justify-center gap-3">
-                <button type="button" onClick={() => setIsModalOpen(true)} className="btn-primary">
+                <button type="button" onClick={openCreateModal} className="btn-primary">
                   Add first document
                 </button>
                 <button type="button" onClick={handleSeed} disabled={seeding} className="btn-secondary">
@@ -356,8 +419,21 @@ export default function KnowledgeBase() {
                         <div className="flex flex-wrap items-center gap-2 mb-1.5">
                           <DocumentTypeBadge type={doc.type} />
                           <OutcomeBadge outcome={doc.outcome} />
+                          {doc.sector && <span className="text-xs text-ink-muted">{doc.sector}</span>}
+                          {doc.client_nameable === false && <span className="text-xs font-mono text-ink">NDA — do not name client</span>}
+                          {doc.accreditation_expiry && (() => {
+                            const daysLeft = Math.ceil((new Date(doc.accreditation_expiry).getTime() - Date.now()) / 86400000);
+                            if (daysLeft <= 30) {
+                              return <span className="text-xs font-semibold text-danger font-mono">{daysLeft < 0 ? `Expired ${doc.accreditation_expiry}` : `Expires ${doc.accreditation_expiry}`}</span>;
+                            }
+                            return <span className="text-xs text-ink-muted font-mono">Valid until {doc.accreditation_expiry}</span>;
+                          })()}
+                          {doc.exclude_from_learning && (
+                            <span className="text-xs font-mono text-ink-muted">Excluded from learning</span>
+                          )}
                           {doc.similarity_score !== undefined && doc.similarity_score !== null && <span className="chip chip-neutral font-mono">Score {Number(doc.similarity_score).toFixed(4)}</span>}
                         </div>
+                        {doc.key_metrics && <p className="text-xs text-ink-muted font-mono mb-1">Metrics: {doc.key_metrics}</p>}
                         <button type="button" onClick={() => setViewerDoc(doc)} className="text-base font-bold text-ink hover:text-accent text-left rounded">
                           {doc.title}
                         </button>
@@ -366,6 +442,10 @@ export default function KnowledgeBase() {
                         <button type="button" onClick={() => setViewerDoc(doc)} className="btn-secondary text-xs px-2.5 py-1.5">
                           <Eye className="w-3.5 h-3.5" aria-hidden="true" />
                           <span>View</span>
+                        </button>
+                        <button type="button" onClick={() => openEditModal(doc)} className="btn-secondary text-xs px-2.5 py-1.5" aria-label={`Edit ${doc.title}`}>
+                          <Edit3 className="w-3.5 h-3.5" aria-hidden="true" />
+                          <span>Edit</span>
                         </button>
                         <button type="button" onClick={() => openInGoogleDocs(doc)} className="btn-secondary text-xs px-2.5 py-1.5" title="Copies the document and opens a new Google Doc">
                           <ExternalLink className="w-3.5 h-3.5" aria-hidden="true" />
@@ -431,9 +511,13 @@ export default function KnowledgeBase() {
                 <input id="kb-weight-lost" type="number" step="0.05" min="0.10" max="1.00" value={weightLost} onChange={(e) => setWeightLost(parseFloat(e.target.value) || 0.9)} className="input-field font-mono" />
                 <span className="help-text mt-1 block">Default 0.90× (−10%)</span>
               </div>
-              <button type="submit" disabled={savingWeights} className="btn-primary w-full">
-                {savingWeights ? 'Saving…' : 'Save multipliers'}
-              </button>
+              {canEditWeights ? (
+                <button type="submit" disabled={savingWeights} className="btn-primary w-full">
+                  {savingWeights ? 'Saving…' : 'Save multipliers'}
+                </button>
+              ) : (
+                <p className="help-text">Multipliers are managed by your admin or brand lead.</p>
+              )}
             </form>
             <p className="mt-4 sub-card text-xs flex items-center justify-between gap-4">
               <span>
@@ -447,7 +531,7 @@ export default function KnowledgeBase() {
             <div className="flex flex-col md:flex-row md:items-center justify-between gap-4 mb-4">
               <div>
                 <h2 id="benchmark-heading" className="text-lg font-bold text-ink flex items-center gap-2">
-                  <Sparkles className="w-5 h-5 text-accent" aria-hidden="true" />
+                  <Search className="w-5 h-5 text-accent" aria-hidden="true" />
                   <span>Won-biasing benchmark</span>
                 </h2>
                 <p className="help-text mt-0.5">Runs a fixed query and checks that won content outranks lost content by the configured ratio.</p>
@@ -516,7 +600,7 @@ export default function KnowledgeBase() {
                 return (
                   <li key={r.id} className="p-4 rounded-lg border border-border bg-surface flex flex-col sm:flex-row sm:items-center justify-between gap-3">
                     <div className="flex items-center gap-3 min-w-0">
-                      <span className={`w-8 h-8 rounded-full flex items-center justify-center font-bold font-mono text-xs flex-shrink-0 ${idx === 0 ? 'bg-accent text-accent-ink' : 'bg-surface-raised text-ink'}`}>#{idx + 1}</span>
+                      <span className={`font-bold font-mono text-xs flex-shrink-0 w-6 text-right ${idx === 0 ? 'text-accent' : 'text-ink-muted'}`}>#{idx + 1}</span>
                       <div className="min-w-0">
                         <div className="flex flex-wrap items-center gap-2 mb-0.5">
                           <DocumentTypeBadge type={r.type} />
@@ -579,17 +663,20 @@ export default function KnowledgeBase() {
 
       <Modal
         open={isModalOpen}
-        onClose={() => setIsModalOpen(false)}
-        title="Add knowledge base document"
+        onClose={() => {
+          setIsModalOpen(false);
+          setEditingDocId(null);
+        }}
+        title={editingDocId ? 'Edit knowledge base document' : 'Add knowledge base document'}
         description="Documents are chunked and indexed for retrieval immediately on save."
         size="lg"
         footer={
           <>
-            <button type="button" onClick={() => setIsModalOpen(false)} className="btn-secondary">
+            <button type="button" onClick={() => { setIsModalOpen(false); setEditingDocId(null); }} className="btn-secondary">
               Cancel
             </button>
             <button type="submit" form="kb-create-form" disabled={submitting} className="btn-primary">
-              {submitting ? 'Indexing…' : 'Save & index'}
+              {submitting ? 'Saving…' : editingDocId ? 'Save changes' : 'Save & index'}
             </button>
           </>
         }
@@ -604,7 +691,7 @@ export default function KnowledgeBase() {
           <div role="tablist" aria-label="Input method" className="flex border border-border-strong rounded-md p-1 bg-surface-raised gap-1">
             {[
               { id: 'paste', label: 'Paste text' },
-              { id: 'upload', label: 'Upload file (.txt, .md)' },
+              { id: 'upload', label: 'Upload (.pdf, .docx, .txt, .md)' },
             ].map((m) => (
               <button key={m.id} type="button" role="tab" aria-selected={inputMode === m.id} onClick={() => setInputMode(m.id)} className={`flex-1 py-1.5 text-xs font-semibold rounded transition-colors ${inputMode === m.id ? 'bg-accent text-accent-ink' : 'text-ink-muted hover:text-ink'}`}>
                 {m.label}
@@ -618,8 +705,10 @@ export default function KnowledgeBase() {
               <label htmlFor="kb-file" className="btn-secondary cursor-pointer text-xs">
                 Browse file
               </label>
-              <input id="kb-file" type="file" accept=".txt,.md,.markdown" onChange={handleFileUpload} className="sr-only" />
-              <p className="help-text mt-2">Plain-text and Markdown files are read in the browser.</p>
+              <input id="kb-file" type="file" accept=".pdf,.docx,.txt,.md,.markdown" onChange={handleFileUpload} className="sr-only" />
+              <p className="help-text mt-2">
+                {uploadFileObj ? `Ready to extract: ${uploadFileObj.name}` : 'PDF and DOCX files are extracted server-side; text/Markdown files load in the browser.'}
+              </p>
             </div>
           )}
 
@@ -635,7 +724,19 @@ export default function KnowledgeBase() {
               <label htmlFor="kb-doc-type" className="field-label">
                 Document type <span className="text-danger" aria-hidden="true">*</span>
               </label>
-              <select id="kb-doc-type" value={formData.type} onChange={(e) => setFormData({ ...formData, type: e.target.value })} className="input-field">
+              <select
+                id="kb-doc-type"
+                value={formData.type}
+                onChange={(e) => {
+                  const nextType = e.target.value;
+                  setFormData((prev) => ({
+                    ...prev,
+                    type: nextType,
+                    outcome: nextType === 'past_proposal' ? (prev.outcome === 'n/a' ? 'won' : prev.outcome) : 'n/a',
+                  }));
+                }}
+                className="input-field"
+              >
                 <option value="past_proposal">Past proposal</option>
                 <option value="case_study">Case study</option>
                 <option value="boilerplate">Boilerplate</option>
@@ -678,6 +779,48 @@ export default function KnowledgeBase() {
             </div>
             <textarea id="kb-content" required aria-required="true" rows={8} placeholder="Paste proposal text, case-study metrics, or boilerplate credentials…" value={formData.content} onChange={(e) => setFormData({ ...formData, content: e.target.value })} className="input-field font-mono leading-relaxed" />
           </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+            <div>
+              <label htmlFor="kb-sector" className="field-label">Sector (optional)</label>
+              <input id="kb-sector" type="text" placeholder="e.g. Public sector / NHS, Retail" value={formData.sector || ''} onChange={(e) => setFormData({ ...formData, sector: e.target.value })} className="input-field text-xs" />
+            </div>
+            <div>
+              <label htmlFor="kb-expiry" className="field-label">Accreditation / proof expiry (optional)</label>
+              <input id="kb-expiry" type="date" value={formData.accreditation_expiry || ''} onChange={(e) => setFormData({ ...formData, accreditation_expiry: e.target.value })} className="input-field text-xs" />
+            </div>
+          </div>
+
+          <div>
+            <label htmlFor="kb-metrics" className="field-label">Key verified metrics (optional)</label>
+            <input id="kb-metrics" type="text" placeholder="e.g. +40% organic traffic, 99.99% uptime, WCAG 2.2 AA" value={formData.key_metrics || ''} onChange={(e) => setFormData({ ...formData, key_metrics: e.target.value })} className="input-field text-xs" />
+          </div>
+
+          <label className="flex items-start gap-2.5 text-xs text-ink cursor-pointer">
+            <input
+              type="checkbox"
+              checked={formData.client_nameable !== false}
+              onChange={(e) => setFormData((prev) => ({ ...prev, client_nameable: e.target.checked }))}
+              className="mt-0.5 rounded border-border-strong text-accent focus:ring-accent"
+            />
+            <span>
+              <strong className="block">Client can be named in proposals</strong>
+              <span className="text-ink-muted">Uncheck if under NDA — drafts will be reminded to anonymise the client by sector.</span>
+            </span>
+          </label>
+
+          <label className="flex items-start gap-2.5 text-xs text-ink cursor-pointer pt-1">
+            <input
+              type="checkbox"
+              checked={Boolean(formData.exclude_from_learning)}
+              onChange={(e) => setFormData((prev) => ({ ...prev, exclude_from_learning: e.target.checked }))}
+              className="mt-0.5 rounded border-border-strong text-accent focus:ring-accent"
+            />
+            <span>
+              <strong className="block">Exclude from learning &amp; retrieval</strong>
+              <span className="text-ink-muted">Keeps this record for reference without affecting RAG results, won-weighted tone exemplars, or outcome benchmarks.</span>
+            </span>
+          </label>
         </form>
       </Modal>
     </div>

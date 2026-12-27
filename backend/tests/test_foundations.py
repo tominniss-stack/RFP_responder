@@ -71,16 +71,23 @@ class TestDatabaseSchemaAndPragmas(unittest.TestCase):
         cur = self.conn.execute("SELECT name FROM sqlite_master WHERE type='table';")
         tables = [r[0] for r in cur.fetchall() if not r[0].startswith("sqlite_")]
         expected = [
+            "audit_log",
             "kb_document_services",
             "kb_documents",
             "open_questions",
             "price_items",
+            "rate_limit_events",
+            "rfp_assessments",
+            "rfp_comments",
             "rfp_notes",
+            "rfp_price_lines",
             "rfp_sections",
             "rfp_services",
             "rfps",
             "services",
+            "sessions",
             "settings",
+            "users",
         ]
         self.assertEqual(sorted(tables), sorted(expected))
 

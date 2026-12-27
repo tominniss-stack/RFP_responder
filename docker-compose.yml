@@ -11,8 +11,9 @@ services:
       DATABASE_PATH: /data/rfp_assistant.db
     volumes:
       - rfp-data:/data
+      - rfp-uploads:/app/data/uploads
     ports:
-      - "4010:4010"
+      - "127.0.0.1:4010:4010"
     healthcheck:
       test: ["CMD", "python", "-c", "import urllib.request,sys; sys.exit(0 if urllib.request.urlopen('http://127.0.0.1:4010/api/health').status==200 else 1)"]
       interval: 10s
@@ -25,7 +26,9 @@ services:
       backend:
         condition: service_healthy
     ports:
-      - "3010:80"
+      # Loopback only: this demo stack has no login
+      - "127.0.0.1:3010:8080"
 
 volumes:
   rfp-data:
+  rfp-uploads:

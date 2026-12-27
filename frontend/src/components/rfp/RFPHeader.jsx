@@ -1,5 +1,5 @@
 import React from 'react';
-import { Edit3, FileText, Loader2, Sparkles, Layers } from 'lucide-react';
+import { Edit3, FileText, Loader2, PenLine, Layers } from 'lucide-react';
 import { StatusBadge, DeadlineBadge, BudgetTypeBadge, formatGBP } from '../Badge';
 
 export default function RFPHeader({ rfp, sectionCount, busy, onEditDetails, onExport, onGenerateAll, onClassify, batchProgress }) {
@@ -31,7 +31,7 @@ export default function RFPHeader({ rfp, sectionCount, busy, onEditDetails, onEx
             <span>{isClassifying ? 'Classifying…' : 'Classify sections'}</span>
           </button>
           <button type="button" onClick={onGenerateAll} disabled={anyBusy || sectionCount === 0} className="btn-secondary">
-            {batchGenerating ? <Loader2 className="w-4 h-4 animate-spin" aria-hidden="true" /> : <Sparkles className="w-4 h-4" aria-hidden="true" />}
+            {batchGenerating ? <Loader2 className="w-4 h-4 animate-spin" aria-hidden="true" /> : <PenLine className="w-4 h-4" aria-hidden="true" />}
             <span>
               {batchGenerating && batchProgress ? `Drafting ${batchProgress.done}/${batchProgress.total}…` : 'Generate all drafts'}
             </span>
@@ -67,7 +67,7 @@ export default function RFPHeader({ rfp, sectionCount, busy, onEditDetails, onEx
         <div>
           <dt className="field-label">Submission deadline</dt>
           <dd>
-            <DeadlineBadge deadline={rfp.deadline} />
+            <DeadlineBadge deadline={rfp.deadline} settled={['won', 'lost', 'no decision'].includes((rfp.status || '').toLowerCase())} />
           </dd>
         </div>
         <div>
@@ -76,13 +76,9 @@ export default function RFPHeader({ rfp, sectionCount, busy, onEditDetails, onEx
         </div>
         <div>
           <dt className="field-label">Services</dt>
-          <dd className="flex flex-wrap gap-1.5">
+          <dd className="text-sm text-ink">
             {Array.isArray(rfp.services) && rfp.services.length > 0 ? (
-              rfp.services.map((svc, idx) => (
-                <span key={idx} className="chip chip-neutral">
-                  {typeof svc === 'object' ? svc.name : svc}
-                </span>
-              ))
+              rfp.services.map((svc) => (typeof svc === 'object' ? svc.name : svc)).join(', ')
             ) : (
               <span className="help-text">None assigned</span>
             )}

@@ -1,0 +1,41 @@
+# Production single-container stack for VPS, Coolify, Dokploy, or Portainer.
+# Setup:
+#   python3 scripts/setup-env.py
+#   docker compose -f docker-compose.prod.yml up -d --build
+# Put Caddy (deploy/Caddyfile.example), Traefik, or Nginx in front for TLS.
+services:
+  app:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    restart: unless-stopped
+    env_file:
+      - .env
+    environment:
+      APP_ENV: "production"
+      SERVE_FRONTEND: "1"
+      DATA_DIR: /data
+      HOST: "0.0.0.0"
+      PORT: "8080"
+      TRUST_PROXY: "${TRUST_PROXY:-1}"
+      COOKIE_SECURE: "${COOKIE_SECURE:-true}"
+      AUTH_MODE: "${AUTH_MODE:-local}"
+      REQUIRE_APPROVAL_TO_EXPORT: "${REQUIRE_APPROVAL_TO_EXPORT:-1}"
+    volumes:
+      - rfp-prod-data:/data
+    ports:
+      # Bind to loopback when terminating TLS with Caddy/Nginx on the same host
+      - "${BIND_ADDRESS:-127.0.0.1}:${APP_PORT:-8080}:8080"
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request,sys; sys.exit(0 if urllib.request.urlopen('http://127.0.0.1:8080/api/health').status==200 else 1)"]
+      interval: 15s
+      timeout: 3s
+      retries: 5
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+
+volumes:
+  rfp-prod-data:

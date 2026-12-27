@@ -96,16 +96,8 @@ def generate_pricing_draft(
     )
     whole_notes = cur_whole_notes.fetchall()
 
-    # Incorporate RFP commercial terms & discount instructions
-    cur_rfp = conn.execute(
-        "SELECT client_name, value, budget_type, budget_notes FROM rfps WHERE id = ?;",
-        (rfp_id,),
-    )
-    rfp_row = cur_rfp.fetchone()
-    if rfp_row and rfp_row["budget_notes"]:
-        draft_paragraphs.append(f"Commercial discount / terms: {rfp_row['budget_notes']}")
-        provenance.append({"source": "notes", "text": rfp_row["budget_notes"]})
-
+    # Deliberately omit internal rfp.budget_notes (target ceilings / margin notes)
+    # from client-facing pricing schedules to avoid leaking commercial strategy.
     if sec_notes:
         note_text = sec_notes[0]["raw_content"]
         draft_paragraphs.append(f"Commercial terms note: {note_text}")

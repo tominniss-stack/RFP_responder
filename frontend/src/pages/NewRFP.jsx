@@ -104,7 +104,6 @@ export default function NewRFP({ onSuccess, onCancel }) {
         if (estimatedValue) formData.append('value', parseFloat(estimatedValue));
         if (deadline) {
           formData.append('deadline', deadline);
-          formData.append('date_submitted', deadline);
         }
         formData.append('budget_type', budgetType);
         if (budgetNotes) formData.append('budget_notes', budgetNotes);
@@ -119,7 +118,6 @@ export default function NewRFP({ onSuccess, onCancel }) {
           client_name: clientName.trim(),
           value: estimatedValue ? parseFloat(estimatedValue) : null,
           deadline: deadline || null,
-          date_submitted: deadline || null,
           budget_type: budgetType,
           budget_notes: budgetNotes || null,
           raw_details: rawDetails.trim() || null,

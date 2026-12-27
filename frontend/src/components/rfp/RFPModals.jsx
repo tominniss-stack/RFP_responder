@@ -71,7 +71,6 @@ export function EditDetailsModal({ open, onClose, form, onChange, saving, onSubm
             </label>
             <select id="ed-status" value={form.status} onChange={(e) => onChange({ status: e.target.value })} className="input-field">
               <option value="draft">Draft</option>
-              <option value="pending">Pending</option>
               <option value="submitted">Submitted</option>
               <option value="won">Won</option>
               <option value="lost">Lost</option>
@@ -79,14 +78,26 @@ export function EditDetailsModal({ open, onClose, form, onChange, saving, onSubm
             </select>
           </div>
         </div>
+          <div>
+            <label htmlFor="ed-owner" className="field-label">
+              Bid owner <span className="normal-case font-normal text-ink-muted">(optional)</span>
+            </label>
+            <input id="ed-owner" type="text" value={form.bid_owner || ''} onChange={(e) => onChange({ bid_owner: e.target.value })} placeholder="e.g. Sarah Jenkins" className="input-field" />
+          </div>
         <div>
           <label htmlFor="ed-hubspot" className="field-label">
             HubSpot deal ID <span className="normal-case font-normal text-ink-muted">(optional)</span>
           </label>
           <input id="ed-hubspot" type="text" value={form.hubspot_deal_id || ''} onChange={(e) => onChange({ hubspot_deal_id: e.target.value })} placeholder="e.g. 1928471928" className="input-field font-mono" aria-describedby="ed-hubspot-help" />
           <p id="ed-hubspot-help" className="help-text mt-1">
-            Links this proposal to a CRM deal so lifecycle status can sync to the pipeline stage.
+            Links this proposal to a HubSpot deal so lifecycle status can sync to the pipeline stage.
           </p>
+        </div>
+        <div>
+          <label htmlFor="ed-salesforce" className="field-label">
+            Salesforce Opportunity ID <span className="normal-case font-normal text-ink-muted">(optional)</span>
+          </label>
+          <input id="ed-salesforce" type="text" value={form.salesforce_opportunity_id || ''} onChange={(e) => onChange({ salesforce_opportunity_id: e.target.value })} placeholder="e.g. 0065g00000AB123QAT" className="input-field font-mono" />
         </div>
         <div>
           <label htmlFor="ed-feedback" className="field-label">
@@ -194,7 +205,7 @@ export function ExportSuccessModal({ result, onClose }) {
           </div>
           {result.mode === 'mock' && (
             <p className="help-text">
-              The simulated payload was written to <code className="font-mono bg-surface-raised px-1 rounded">backend/data/exports/</code>. Configure Google credentials in Settings to export live.
+              The simulated payload was written to <code className="font-mono bg-surface-raised px-1 rounded">backend/logs/google_export.log</code>. Configure Google credentials in Settings to export live.
             </p>
           )}
         </div>

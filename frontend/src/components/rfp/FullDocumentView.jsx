@@ -1,16 +1,55 @@
-import React from 'react';
-import { ArrowUpRight, Check, Copy, Edit2, FileText, Printer, Save } from 'lucide-react';
+import React, { useState } from 'react';
+import { ArrowUpRight, Check, Copy, Download, Edit2, FileText, Printer, Save } from 'lucide-react';
 import { MarkdownRenderer, MarkdownToolbar } from '../MarkdownRenderer';
-import { formatGBP } from '../Badge';
+import { api } from '../../services/api';
+import Logo from '../Logo';
+import { DEFAULT_AGENCY_NAME } from '../../utils/branding';
 import { sortSections } from './markdownInsert';
 
-export default function FullDocumentView({ rfp, sections, copied, onCopy, onExport, exporting, inline, onStartInline, onInlineChange, onInlineInsert, onInlineSave, onInlineCancel, inlinePreview, onToggleInlinePreview }) {
+function formatSectionHeading(idx, rawHeading) {
+  const heading = String(rawHeading || `Section ${idx}`).trim();
+  const num = String(idx).padStart(2, '0');
+  const secWord = heading.match(/^\s*section\s+\d+(?:\.0)?\s*[:.\-)]\s*(.+)$/i);
+  if (secWord && secWord[1].trim()) return { prefix: num, title: secWord[1].trim() };
+  const top = heading.match(/^\s*(\d{1,3})(?:\.0\.?\s+|[:.\)\-]\s+)(.+)$/);
+  if (top && top[2].trim()) return { prefix: num, title: top[2].trim() };
+  if (/^\s*\d{1,3}\.\d+(?:\.\d+)*\s*[:.\)\-\s]+\S/.test(heading)) return { prefix: null, title: heading };
+  return { prefix: num, title: heading };
+}
+
+function formatUkDate(raw, fallback = 'TBD') {
+  if (!raw) return fallback;
+  const d = new Date(raw);
+  if (isNaN(d.getTime())) return String(raw);
+  return d.toLocaleDateString('en-GB', { day: 'numeric', month: 'short', year: 'numeric' });
+}
+
+export default function FullDocumentView({ rfp, sections, branding = {}, isDark = false, readiness = null, onSyncPricing, syncingPricing = false, copied, onCopy, onExport, onDownloadDocx, onDownloadPdf, downloadingFormat = null, exporting, inline, onStartInline, onInlineChange, onInlineInsert, onInlineSave, onInlineCancel, inlinePreview, onToggleInlinePreview }) {
   const sorted = sortSections(sections);
+  const [draftWatermark, setDraftWatermark] = useState(rfp?.approval_status !== 'approved');
+  const [stripMarkers, setStripMarkers] = useState(false);
   const wordCount = sections.reduce((acc, s) => acc + (s.final_content || s.draft_content || '').split(/\s+/).filter(Boolean).length, 0);
+  const agencyName = branding.agency_name || DEFAULT_AGENCY_NAME;
+  const coverSubtitle = branding.doc_cover_subtitle || 'Proposal response';
+  const showTagline = Boolean(branding.doc_cover_show_tagline);
+  const logoSrc = isDark ? branding.logo_dark || branding.logo_light : branding.logo_light || branding.logo_dark;
+  const legalLine = [
+    branding.doc_company_legal_name,
+    branding.doc_company_jurisdiction,
+    branding.doc_company_reg_number,
+    branding.doc_vat_number,
+    branding.doc_registered_address,
+    branding.doc_contact_line,
+  ].filter(Boolean).join(' · ');
+  const footerText = branding.doc_footer_text
+    ? branding.doc_footer_text.replaceAll('{{agency_name}}', agencyName).replaceAll('{{client_name}}', rfp.client_name || '')
+    : `Confidential — prepared for ${rfp.client_name || 'Client'}`;
+  const footerImg = branding.doc_footer_image || '';
+  const showFooterImg = Boolean(footerImg && branding.doc_footer_image_position && branding.doc_footer_image_position !== 'none');
 
   return (
     <div className="space-y-6">
-      <div className="card p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+      <div className="card p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-4 print:hidden">
         <div className="flex items-center gap-3">
           <div className="w-10 h-10 rounded bg-accent-soft text-accent flex items-center justify-center flex-shrink-0">
             <FileText className="w-5 h-5" aria-hidden="true" />
@@ -31,6 +70,24 @@ export default function FullDocumentView({ rfp, sections, copied, onCopy, onExpo
             <Printer className="w-3.5 h-3.5" aria-hidden="true" />
             <span>Print / save PDF</span>
           </button>
+          <button
+            type="button"
+            disabled={downloadingFormat === 'docx'}
+            onClick={() => (onDownloadDocx ? onDownloadDocx() : window.open(api.getDocxExportUrl(rfp.id), '_blank'))}
+            className="btn-secondary text-xs"
+          >
+            <Download className="w-3.5 h-3.5" aria-hidden="true" />
+            <span>{downloadingFormat === 'docx' ? 'Preparing…' : 'Download .docx'}</span>
+          </button>
+          <button
+            type="button"
+            disabled={downloadingFormat === 'pdf'}
+            onClick={() => (onDownloadPdf ? onDownloadPdf({ draftWatermark, stripMarkers }) : window.open(api.getPdfExportUrl(rfp.id), '_blank'))}
+            className="btn-secondary text-xs"
+          >
+            <Download className="w-3.5 h-3.5" aria-hidden="true" />
+            <span>{downloadingFormat === 'pdf' ? 'Preparing…' : 'Download PDF'}</span>
+          </button>
           <button type="button" onClick={onExport} disabled={exporting || sections.length === 0} className="btn-primary text-xs">
             <ArrowUpRight className="w-3.5 h-3.5" aria-hidden="true" />
             <span>Export to Google Doc</span>
@@ -38,28 +95,74 @@ export default function FullDocumentView({ rfp, sections, copied, onCopy, onExpo
         </div>
       </div>
 
+      <div className="flex flex-wrap items-center gap-x-6 gap-y-2 text-xs text-ink-muted max-w-4xl mx-auto print:hidden">
+        <label className="inline-flex items-center gap-2 cursor-pointer">
+          <input
+            type="checkbox"
+            checked={draftWatermark}
+            onChange={(e) => setDraftWatermark(e.target.checked)}
+            className="rounded border-border-strong text-accent focus:ring-accent"
+          />
+          <span>Add DRAFT watermark to PDF</span>
+        </label>
+        <label className="inline-flex items-center gap-2 cursor-pointer">
+          <input
+            type="checkbox"
+            checked={stripMarkers}
+            onChange={(e) => setStripMarkers(e.target.checked)}
+            className="rounded border-border-strong text-accent focus:ring-accent"
+          />
+          <span>Strip [MORE INFO REQUIRED] markers in PDF</span>
+        </label>
+      </div>
+
+      {readiness?.expired_accreditations?.length > 0 && (
+        <div role="alert" className="border-l-2 border-warning pl-4 py-2 text-xs max-w-4xl mx-auto print:hidden space-y-0.5">
+          <p className="font-semibold text-ink">Expired KB accreditation{readiness.expired_accreditations.length === 1 ? '' : 's'} detected</p>
+          <p className="text-ink-muted">
+            {readiness.expired_accreditations.map((a) => `${a.title} (expired ${a.expiry})`).join(' · ')}. Renew in Knowledge Base before citing.
+          </p>
+        </div>
+      )}
+
+      {readiness?.pricing_out_of_sync && (
+        <div role="alert" className="border-l-2 border-warning pl-4 py-2 flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs max-w-4xl mx-auto print:hidden">
+          <div className="space-y-0.5">
+            <p className="font-semibold text-ink">Pricing section is out of sync with the Pricing &amp; discounts builder</p>
+            <p className="text-ink-muted">
+              Latest builder total: <strong className="text-ink font-mono">£{Number(readiness.vat_mode === 'uk_20' ? readiness.pricing_expected_total : readiness.pricing_expected_net).toLocaleString('en-GB', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</strong>{' '}
+              ({readiness.vat_mode === 'uk_20' ? 'inc-VAT' : 'ex-VAT'}). Insert it before sending to avoid quoting stale master rates.
+            </p>
+          </div>
+          {onSyncPricing && (
+            <button type="button" onClick={onSyncPricing} disabled={syncingPricing} className="btn-secondary text-xs flex-shrink-0">
+              {syncingPricing ? 'Updating…' : 'Update pricing section'}
+            </button>
+          )}
+        </div>
+      )}
+
       <div className="card p-6 sm:p-12 space-y-10 max-w-4xl mx-auto print:shadow-none print:border-0">
         <header className="border-b-2 border-ink pb-8">
-          <p className="text-xs font-mono uppercase tracking-widest text-ink-muted mb-1">Another Marketing Agency · Proposal response</p>
+          <div className="flex items-center gap-2.5 mb-3">
+            <Logo className="w-7 h-7" src={logoSrc} title={agencyName} />
+            <p className="text-xs font-mono uppercase tracking-widest text-ink-muted">
+              {showTagline ? `${agencyName} · ${coverSubtitle}` : agencyName}
+            </p>
+          </div>
           <h1 className="text-3xl sm:text-4xl font-black text-ink tracking-tight mb-4">{rfp.client_name}</h1>
           <p className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-ink-muted">
             <span>
-              <strong className="text-ink">Budget:</strong> {formatGBP(rfp.value)} ({rfp.budget_type || 'fixed'})
+              <strong className="text-ink">Deadline:</strong> {formatUkDate(rfp.deadline)}
             </span>
             <span aria-hidden="true">·</span>
             <span>
-              <strong className="text-ink">Deadline:</strong> {rfp.deadline || 'TBD'}
+              <strong className="text-ink">Submitted:</strong> {rfp.date_submitted ? formatUkDate(rfp.date_submitted) : 'Draft'}
             </span>
             <span aria-hidden="true">·</span>
             <span>
               <strong className="text-ink">Status:</strong> {rfp.status || 'Draft'}
             </span>
-            {rfp.budget_notes && (
-              <>
-                <span aria-hidden="true">·</span>
-                <span className="italic">{rfp.budget_notes}</span>
-              </>
-            )}
           </p>
         </header>
 
@@ -69,12 +172,13 @@ export default function FullDocumentView({ rfp, sections, copied, onCopy, onExpo
           sorted.map((sec, idx) => {
             const content = sec.final_content || sec.draft_content;
             const isEditing = inline.sectionId === sec.id;
+            const { prefix, title } = formatSectionHeading(idx + 1, sec.heading);
             return (
               <section key={sec.id || idx} className="space-y-3 pb-8 border-b border-border last:border-b-0" aria-labelledby={`doc-sec-${sec.id}`}>
                 <div className="flex items-center justify-between gap-3">
                   <h2 id={`doc-sec-${sec.id}`} className="text-xl font-bold text-ink flex items-baseline gap-2">
-                    <span className="text-xs font-mono font-bold text-ink-muted">{String(idx + 1).padStart(2, '0')}.</span>
-                    {sec.heading}
+                    {prefix && <span className="text-xs font-mono font-bold text-ink-muted">{prefix}.</span>}
+                    {title}
                   </h2>
                   {!isEditing && (
                     <button type="button" onClick={() => onStartInline(sec)} className="btn-secondary text-xs px-2.5 py-1 print:hidden" aria-label={`Edit section ${sec.heading}`}>
@@ -117,6 +221,20 @@ export default function FullDocumentView({ rfp, sections, copied, onCopy, onExpo
               </section>
             );
           })
+        )}
+
+        {(footerText || legalLine || showFooterImg) && (
+          <footer className="pt-6 border-t border-border space-y-2 text-xs text-ink-muted">
+            <div className={`flex flex-wrap items-center justify-between gap-3 ${branding.doc_footer_image_position === 'center' ? 'flex-col text-center' : ''}`}>
+              <div className="space-y-0.5 min-w-0">
+                {footerText && <p>{footerText}</p>}
+                {legalLine && <p className="text-ink-muted">{legalLine}</p>}
+              </div>
+              {showFooterImg && (
+                <img src={footerImg} alt="Document footer badge" className="h-8 w-auto object-contain flex-shrink-0" />
+              )}
+            </div>
+          </footer>
         )}
       </div>
     </div>

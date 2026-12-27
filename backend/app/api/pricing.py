@@ -10,12 +10,16 @@ from app.schemas import (
     PriceItemUpdate,
     PriceItemResponse,
 )
+from app.services.auth import Principal, get_current_principal, record_audit_event
 
 router = APIRouter(prefix="/pricing", tags=["Pricing"])
 
 
 @router.post("/seed", status_code=status.HTTP_201_CREATED)
-def seed_price_items(conn: sqlite3.Connection = Depends(get_db)):
+def seed_price_items(
+    conn: sqlite3.Connection = Depends(get_db),
+    principal: Principal = Depends(get_current_principal),
+):
     """Insert the sample rate card (idempotent — existing IDs are skipped).
 
     Lets an empty workspace demonstrate deterministic pricing injection without
@@ -31,6 +35,8 @@ def seed_price_items(conn: sqlite3.Connection = Depends(get_db)):
         )
     conn.commit()
     after = conn.execute("SELECT COUNT(*) FROM price_items;").fetchone()[0]
+    if after - before > 0:
+        record_audit_event(conn, principal, "pricing.seed", "price_item", "seed", f"Seeded {after - before} sample master rate items")
     return {"inserted": after - before, "total": after}
 
 
@@ -68,6 +74,7 @@ def list_pricing(
 def create_price_item(
     payload: PriceItemCreate,
     conn: sqlite3.Connection = Depends(get_db),
+    principal: Principal = Depends(get_current_principal),
 ):
     """Create a new price item."""
     if payload.service_id is not None:
@@ -87,6 +94,7 @@ def create_price_item(
     )
     conn.commit()
     new_id = cursor.lastrowid
+    record_audit_event(conn, principal, "pricing.create", "price_item", str(new_id), f"{payload.description} (£{payload.amount:.2f} {payload.unit})")
 
     created = conn.execute(
         """
@@ -106,10 +114,12 @@ def update_price_item(
     price_id: int,
     payload: PriceItemUpdate,
     conn: sqlite3.Connection = Depends(get_db),
+    principal: Principal = Depends(get_current_principal),
 ):
     """Update an existing price item."""
-    cur = conn.execute("SELECT id FROM price_items WHERE id = ?;", (price_id,))
-    if not cur.fetchone():
+    cur = conn.execute("SELECT * FROM price_items WHERE id = ?;", (price_id,))
+    existing = cur.fetchone()
+    if not existing:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
             detail=f"Price item with id {price_id} not found",
@@ -145,6 +155,14 @@ def update_price_item(
             values,
         )
         conn.commit()
+        diffs = []
+        for col, new_v in (("service_id", payload.service_id), ("description", payload.description), ("unit", payload.unit), ("amount", payload.amount)):
+            if new_v is not None and str(existing[col]) != str(new_v):
+                if col == "amount":
+                    diffs.append(f"amount: £{float(existing[col]):.2f} → £{float(new_v):.2f}")
+                else:
+                    diffs.append(f"{col}: {existing[col]} → {new_v}")
+        record_audit_event(conn, principal, "pricing.update", "price_item", str(price_id), "; ".join(diffs) or "Updated rate item")
 
     updated = conn.execute(
         """
@@ -163,10 +181,12 @@ def update_price_item(
 def delete_price_item(
     price_id: int,
     conn: sqlite3.Connection = Depends(get_db),
+    principal: Principal = Depends(get_current_principal),
 ):
     """Delete a price item by ID."""
-    cur = conn.execute("SELECT id FROM price_items WHERE id = ?;", (price_id,))
-    if not cur.fetchone():
+    cur = conn.execute("SELECT * FROM price_items WHERE id = ?;", (price_id,))
+    existing = cur.fetchone()
+    if not existing:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
             detail=f"Price item with id {price_id} not found",
@@ -174,4 +194,5 @@ def delete_price_item(
 
     conn.execute("DELETE FROM price_items WHERE id = ?;", (price_id,))
     conn.commit()
+    record_audit_event(conn, principal, "pricing.delete", "price_item", str(price_id), "Deleted master rate item")
     return {"deleted": price_id, "success": True}
