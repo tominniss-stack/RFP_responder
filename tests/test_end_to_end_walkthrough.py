@@ -30,6 +30,7 @@ from fastapi.testclient import TestClient
 from app.main import app
 import app.database as app_db
 from app.database import get_db_connection, init_db
+from app.services.seed import generate_sample_docx, generate_sample_pdf
 
 
 class TestManualWalkthroughAndAcceptanceCriteria(unittest.TestCase):
@@ -44,12 +45,11 @@ class TestManualWalkthroughAndAcceptanceCriteria(unittest.TestCase):
         init_db(cls._test_db_path)
 
         cls.client = TestClient(app)
-        cls.docx_path = PROJECT_ROOT / "backend" / "data" / "sample_rfp.docx"
-        cls.pdf_path = PROJECT_ROOT / "backend" / "data" / "sample_rfp.pdf"
+        cls.docx_path = Path(cls._tmp_dir.name) / "sample_rfp.docx"
+        cls.pdf_path = Path(cls._tmp_dir.name) / "sample_rfp.pdf"
+        generate_sample_docx(cls.docx_path)
+        generate_sample_pdf(cls.pdf_path)
         cls.export_log_path = PROJECT_ROOT / "backend" / "logs" / "google_export.log"
-
-        assert cls.docx_path.exists(), f"Missing {cls.docx_path}"
-        assert cls.pdf_path.exists(), f"Missing {cls.pdf_path}"
 
     @classmethod
     def tearDownClass(cls):

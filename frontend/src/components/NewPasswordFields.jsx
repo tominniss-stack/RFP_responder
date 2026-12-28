@@ -18,7 +18,7 @@ export default function NewPasswordFields({ idPrefix, password, repeated, onPass
           onChange={(e) => onPassword(e.target.value)}
           className="input-field"
         />
-        <p id={`${idPrefix}-new-help`} className="help-text mt-1">8 or more characters.</p>
+        <p id={`${idPrefix}-new-help`} className="help-text mt-1">8 or more characters. Three or four unrelated words work well.</p>
       </div>
       <div>
         <label htmlFor={`${idPrefix}-repeat`} className="field-label">Repeat new password</label>

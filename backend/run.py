@@ -5,6 +5,7 @@ import sys
 
 
 def main():
+    os.umask(0o077)  # the database and uploads are for this account only
     port = int(os.environ.get("PORT", 4010))
     host = os.environ.get("HOST", "127.0.0.1")
     reload = os.environ.get("RELOAD", "false").lower() in ("true", "1")

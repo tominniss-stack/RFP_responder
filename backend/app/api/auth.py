@@ -37,6 +37,7 @@ from app.services.auth import (
     get_provider_label,
     get_sso_config,
     hash_password,
+    is_easy_to_guess,
     is_sso_configured,
     lookup_session,
     record_audit_event,
@@ -45,14 +46,13 @@ from app.services.auth import (
     require_roles,
     reserve_login_attempt,
     set_password,
+    upgrade_password_hash,
+    verify_login_password,
     verify_password,
 )
 from app.services.crypto import encryption_enabled
 
 router = APIRouter(prefix="/auth", tags=["Auth & Security"])
-
-
-_DUMMY_SCRYPT_HASH = hash_password("timing-equaliser-never-matches-any-account")
 
 
 def _is_production() -> bool:
@@ -80,6 +80,15 @@ def _check_bootstrap_token(supplied: str) -> None:
         )
     if not hmac.compare_digest((supplied or "").strip().encode("utf-8"), expected.encode("utf-8")):
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Invalid setup token.")
+
+
+def _require_good_password(password: str, email: str, full_name: str) -> None:
+    if is_easy_to_guess(password, email, full_name):
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+            detail="That password is too easy to guess. Avoid common words, keyboard patterns, names and email addresses. "
+            "Three or four unrelated words work well.",
+        )
 
 
 def _header_values(request: Request, name: str) -> List[str]:
@@ -193,6 +202,7 @@ def bootstrap_admin(
     # Without this, whoever reaches a freshly deployed instance first becomes its administrator.
     _check_bootstrap_token(payload.bootstrap_token)
     email = payload.email.strip().lower()
+    _require_good_password(payload.password, email, payload.full_name)
     pw_hash = hash_password(payload.password)
     conn.commit()
     try:
@@ -250,15 +260,15 @@ def login(
         )
 
     row = conn.execute("SELECT * FROM users WHERE lower(email) = ?;", (email,)).fetchone()
-    pw_hash = (row["password_hash"] or "") if row else _DUMMY_SCRYPT_HASH
-    password_ok = verify_password(payload.password, pw_hash)
-    if not row or not password_ok:
+    pw_hash = (row["password_hash"] or "") if row else ""
+    if not verify_login_password(payload.password, pw_hash):
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Invalid email or password.",
         )
 
     release_login_attempt(ip, email, reserved, conn, device)
+    upgrade_password_hash(conn, row["id"], payload.password, pw_hash)
     _sign_in(request, response, conn, row["id"])
     principal = Principal(
         user_id=row["id"],
@@ -323,6 +333,7 @@ def change_password(
     if not row or not verify_password(payload.current_password, row["password_hash"] or ""):
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Your current password is not correct.")
     release_login_attempt(ip, email, reserved, conn, device)
+    _require_good_password(payload.new_password, principal.email, principal.full_name)
     set_password(conn, principal.user_id, hash_password(payload.new_password))
     _sign_in(request, response, conn, principal.user_id)
     record_audit_event(conn, principal, "auth.password_change", "user", str(principal.user_id), "Changed own password")
@@ -370,7 +381,8 @@ def reset_password(
     conn: sqlite3.Connection = Depends(get_db),
 ):
     """Choose a new password with a one-time link, and sign in. Earlier sessions are signed out."""
-    _user_for_reset(conn, payload.token)
+    user = _user_for_reset(conn, payload.token)
+    _require_good_password(payload.password, user["email"], user["full_name"] or "")
     pw_hash = hash_password(payload.password)
     conn.commit()
     conn.execute("BEGIN IMMEDIATE;")
@@ -403,6 +415,8 @@ def create_user(
     email = payload.email.strip().lower()
     if conn.execute("SELECT 1 FROM users WHERE lower(email) = ?;", (email,)).fetchone():
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="A user with that email already exists.")
+    if payload.password:
+        _require_good_password(payload.password, email, payload.full_name)
     pw_hash = hash_password(payload.password) if payload.password else ""
     cur = conn.execute(
         """

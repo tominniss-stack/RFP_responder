@@ -184,7 +184,7 @@ class TestWhitelabelBundleAuth(unittest.TestCase):
                 "email": "viewer@example.com",
                 "full_name": "Viewer User",
                 "role": "viewer",
-                "password": "ViewerPassword123!",
+                "password": "WillowTeapot123!",
             })
             self.assertEqual(u.status_code, 201)
             viewer_id = u.json()["id"]
@@ -208,7 +208,7 @@ class TestWhitelabelBundleAuth(unittest.TestCase):
             }).status_code, 401)
             ok = self.client.post("/api/auth/login", json={
                 "email": "viewer@example.com",
-                "password": "ViewerPassword123!",
+                "password": "WillowTeapot123!",
             })
             self.assertEqual(ok.status_code, 200)
             self.assertEqual(self.client.get("/api/rfps").status_code, 200)
@@ -318,9 +318,9 @@ class TestWhitelabelBundleAuth(unittest.TestCase):
         # 5. Viewer write RBAC & CSRF Origin check under AUTH_MODE=local
         with patch.dict(os.environ, {"AUTH_MODE": "local"}):
             self.client.post("/api/auth/bootstrap", json={"email": "a@ex.com", "password": "StrongPassword123!"})
-            self.client.post("/api/auth/users", json={"email": "v@ex.com", "role": "viewer", "password": "ViewerPassword123!"})
+            self.client.post("/api/auth/users", json={"email": "v@ex.com", "role": "viewer", "password": "WillowTeapot123!"})
             self.client.post("/api/auth/logout")
-            self.client.post("/api/auth/login", json={"email": "v@ex.com", "password": "ViewerPassword123!"})
+            self.client.post("/api/auth/login", json={"email": "v@ex.com", "password": "WillowTeapot123!"})
             self.assertEqual(self.client.post("/api/rfps", json={"client_name": "Blocked"}).status_code, 403)
             self.assertEqual(self.client.post("/api/services", json={"name": "Blocked"}).status_code, 403)
             self.assertEqual(self.client.post("/api/settings/models", json={"provider": "mock"}).status_code, 403)
@@ -407,13 +407,13 @@ class TestWhitelabelBundleAuth(unittest.TestCase):
         rid = rfp["id"]
         with patch.dict(os.environ, {"AUTH_MODE": "local"}):
             self.client.post("/api/auth/bootstrap", json={"email": "admin@ex.com", "password": "StrongPassword123!"})
-            self.client.post("/api/auth/users", json={"email": "brand@ex.com", "role": "brand_lead", "password": "BrandPassword123!"})
-            self.client.post("/api/auth/users", json={"email": "editor@ex.com", "role": "editor", "password": "EditorPassword123!"})
-            self.client.post("/api/auth/users", json={"email": "rev@ex.com", "role": "viewer", "password": "ViewerPassword123!"})
+            self.client.post("/api/auth/users", json={"email": "brand@ex.com", "role": "brand_lead", "password": "CopperTeapot123!"})
+            self.client.post("/api/auth/users", json={"email": "editor@ex.com", "role": "editor", "password": "GraniteTeapot123!"})
+            self.client.post("/api/auth/users", json={"email": "rev@ex.com", "role": "viewer", "password": "WillowTeapot123!"})
 
             # Viewer (read-only reviewer) CAN comment, resolve comment, and approve — CANNOT mutate RFP or rate card
             self.client.post("/api/auth/logout")
-            self.client.post("/api/auth/login", json={"email": "rev@ex.com", "password": "ViewerPassword123!"})
+            self.client.post("/api/auth/login", json={"email": "rev@ex.com", "password": "WillowTeapot123!"})
             c_res = self.client.post(f"/api/rfps/{rid}/comments", json={"body": "Clarify SLA response window."})
             self.assertEqual(c_res.status_code, 201)
             cid = c_res.json()["id"]
@@ -427,7 +427,7 @@ class TestWhitelabelBundleAuth(unittest.TestCase):
 
             # Editor CAN submit for review and adjust bid pricing — CANNOT approve or edit master rate card
             self.client.post("/api/auth/logout")
-            self.client.post("/api/auth/login", json={"email": "editor@ex.com", "password": "EditorPassword123!"})
+            self.client.post("/api/auth/login", json={"email": "editor@ex.com", "password": "GraniteTeapot123!"})
             self.assertEqual(self.client.post(f"/api/rfps/{rid}/approval", json={"approval_status": "in_review"}).status_code, 200)
             self.assertEqual(self.client.post(f"/api/rfps/{rid}/approval", json={"approval_status": "approved"}).status_code, 403)
             self.assertEqual(self.client.post("/api/pricing", json={"description": "Hack Master", "unit": "fixed", "amount": 1}).status_code, 403)
@@ -435,7 +435,7 @@ class TestWhitelabelBundleAuth(unittest.TestCase):
 
             # Brand lead CAN edit branding & master rate card — CANNOT touch API keys
             self.client.post("/api/auth/logout")
-            self.client.post("/api/auth/login", json={"email": "brand@ex.com", "password": "BrandPassword123!"})
+            self.client.post("/api/auth/login", json={"email": "brand@ex.com", "password": "CopperTeapot123!"})
             self.assertEqual(self.client.put("/api/settings", json={"agency_name": "Brand Updated Co"}).status_code, 200)
             self.assertEqual(self.client.put("/api/settings", json={"claude_api_key": "sk-blocked"}).status_code, 403)
             self.assertEqual(self.client.post("/api/services", json={"name": "Brand Strategy"}).status_code, 201)
@@ -445,7 +445,7 @@ class TestWhitelabelBundleAuth(unittest.TestCase):
         rid = rfp["id"]
         with patch.dict(os.environ, {"AUTH_MODE": "local"}):
             self.client.post("/api/auth/bootstrap", json={"email": "admin3@ex.com", "password": "StrongPassword123!"})
-            self.client.post("/api/auth/users", json={"email": "editor3@ex.com", "role": "editor", "password": "EditorPassword123!"})
+            self.client.post("/api/auth/users", json={"email": "editor3@ex.com", "role": "editor", "password": "GraniteTeapot123!"})
 
             # Admin costs every line at a 10% margin, which is below the 25% floor.
             lines = self.client.post(f"/api/rfps/{rid}/pricing/sync-master").json()["lines"]
@@ -462,7 +462,7 @@ class TestWhitelabelBundleAuth(unittest.TestCase):
             self.assertEqual(self.client.put("/api/settings", json={"editors_see_margin": False}).status_code, 200)
 
             self.client.post("/api/auth/logout")
-            self.client.post("/api/auth/login", json={"email": "editor3@ex.com", "password": "EditorPassword123!"})
+            self.client.post("/api/auth/login", json={"email": "editor3@ex.com", "password": "GraniteTeapot123!"})
             responses = {
                 "apply-to-section": self.client.post(f"/api/rfps/{rid}/pricing/apply-to-section"),
                 "get-pricing": self.client.get(f"/api/rfps/{rid}/pricing"),
@@ -492,14 +492,14 @@ class TestWhitelabelBundleAuth(unittest.TestCase):
         line_note = "Supplier cost confirmed at 400/day."
         with patch.dict(os.environ, {"AUTH_MODE": "local"}):
             self.client.post("/api/auth/bootstrap", json={"email": "admin4@ex.com", "password": "StrongPassword123!"})
-            self.client.post("/api/auth/users", json={"email": "editor4@ex.com", "role": "editor", "password": "EditorPassword123!"})
+            self.client.post("/api/auth/users", json={"email": "editor4@ex.com", "role": "editor", "password": "GraniteTeapot123!"})
             line_id = self.client.post(f"/api/rfps/{rid}/pricing/sync-master").json()["lines"][0]["id"]
             self.client.put(f"/api/rfps/{rid}/pricing/settings", json={"discount_internal_note": admin_note})
             self.client.put(f"/api/rfps/{rid}/pricing/lines/{line_id}", json={"internal_note": line_note})
             self.assertEqual(self.client.put("/api/settings", json={"editors_see_margin": False}).status_code, 200)
 
             self.client.post("/api/auth/logout")
-            self.client.post("/api/auth/login", json={"email": "editor4@ex.com", "password": "EditorPassword123!"})
+            self.client.post("/api/auth/login", json={"email": "editor4@ex.com", "password": "GraniteTeapot123!"})
             # The raw-row metadata update must not hand back the hidden note.
             upd = self.client.put(f"/api/rfps/{rid}", json={})
             self.assertEqual(upd.status_code, 200)
@@ -775,11 +775,11 @@ class TestWhitelabelBundleAuth(unittest.TestCase):
             for name in ("CLAUDE_API_KEY", "ANTHROPIC_API_KEY"):
                 os.environ.pop(name, None)
             self.client.post("/api/auth/bootstrap", json={"email": "admin5@ex.com", "password": "StrongPassword123!"})
-            self.client.post("/api/auth/users", json={"email": "brand5@ex.com", "role": "brand_lead", "password": "BrandPassword123!"})
+            self.client.post("/api/auth/users", json={"email": "brand5@ex.com", "role": "brand_lead", "password": "CopperTeapot123!"})
             self.assertEqual(self.client.put("/api/settings", json={"claude_api_key": "sk-ant-test-abcdef123456"}).status_code, 200)
 
             self.client.post("/api/auth/logout")
-            self.client.post("/api/auth/login", json={"email": "brand5@ex.com", "password": "BrandPassword123!"})
+            self.client.post("/api/auth/login", json={"email": "brand5@ex.com", "password": "CopperTeapot123!"})
             for body in ({"agency_name": "Brand Five Co"}, {}):
                 with self.subTest(body=body):
                     res = self.client.put("/api/settings", json=body)
@@ -1180,9 +1180,9 @@ class TestWhitelabelBundleAuth(unittest.TestCase):
         # 6. brand_lead can update Brand Voice & learning toggles (still blocked from API keys)
         with patch.dict(os.environ, {"AUTH_MODE": "local"}):
             self.client.post("/api/auth/bootstrap", json={"email": "admin2@ex.com", "password": "StrongPassword123!"})
-            self.client.post("/api/auth/users", json={"email": "brand2@ex.com", "role": "brand_lead", "password": "BrandPassword123!"})
+            self.client.post("/api/auth/users", json={"email": "brand2@ex.com", "role": "brand_lead", "password": "CopperTeapot123!"})
             self.client.post("/api/auth/logout")
-            self.client.post("/api/auth/login", json={"email": "brand2@ex.com", "password": "BrandPassword123!"})
+            self.client.post("/api/auth/login", json={"email": "brand2@ex.com", "password": "CopperTeapot123!"})
             ok_voice = self.client.put("/api/settings", json={
                 "tone_of_voice_prompt": "Write like {{agency_name}} — clear, direct UK English.",
                 "tov_banned_phrases": "leverage synergies, world-class",

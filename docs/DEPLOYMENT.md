@@ -119,6 +119,7 @@ Supabase provides Postgres, `pgvector`, Storage, and Auth — not a persistent P
 - **SSO roles:** each account needs a role of `admin`, `brand_lead`, `editor` or `viewer` in its token (`role`, `groups` or `https://rfp-assistant/role`). Accounts without one are refused, except members of `CLERK_ORG_ID`, who become viewers. Viewers can read every bid (including its budget notes) and approve proposals, so set `SSO_DEFAULT_ROLE=viewer` only if that is fine for everyone your provider signs in.
 - **Approvals:** nobody can approve a bid they created or edited, and an approval is refused if the bid changed after the reviewer opened it. If one person does everything, set `ALLOW_SELF_APPROVAL=1`.
 - **Sign-in limits (`AUTH_MODE=local`):** eight wrong passwords for one email address from one connection block that connection for five minutes. Once an account has had ten from anywhere, each connection gets only two, so guessing slows down but its owner can still sign in from somewhere new. At sixty, only browsers that person has signed in from before (in the last 180 days) get in; those keep their own count, so nobody else can lock them out.
+- **Password rules (`AUTH_MODE=local`):** new passwords need 8 or more characters. Common words, keyboard patterns and the person's own name or email address are refused, even with digits or symbols added.
 - **Forgotten passwords (`AUTH_MODE=local`):** an administrator opens Settings → Security and creates a one-time link for that person. It lasts 24 hours and works even while sign-ins are blocked. Everyone can change their own password under Settings → Account. If no administrator can sign in, create a link on the server:
   ```bash
   docker compose -f docker-compose.prod.yml exec app python -m app.reset_password admin@yourcompany.com
@@ -140,7 +141,7 @@ Supabase provides Postgres, `pgvector`, Storage, and Auth — not a persistent P
   python3 scripts/preflight.py --env-file .env            # app runs directly on this machine
   python3 scripts/preflight.py --docker --env-file .env   # app runs in Docker
   ```
-- **Online WAL-safe backup (safe while the app is running):**
+- **Online WAL-safe backup (safe while the app is running).** Only the account that makes an archive can read it, because it holds every bid and the password hashes. Keep it that way when you copy archives elsewhere:
   ```bash
   python3 scripts/backup.py backup --out ./backups --data-dir /data
   python3 scripts/backup.py verify --archive ./backups/rfp-backup-YYYYMMDD-HHMMSS.tar.gz

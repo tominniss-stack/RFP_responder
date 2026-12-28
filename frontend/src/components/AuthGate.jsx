@@ -121,8 +121,10 @@ export default function AuthGate({ sessionExpired = false, authStatus, branding 
                 value={password}
                 onChange={(e) => setPassword(e.target.value)}
                 placeholder={isBootstrap ? 'Minimum 8 characters' : '••••••••'}
+                aria-describedby={isBootstrap ? 'auth-password-help' : undefined}
                 className="input-field"
               />
+              {isBootstrap && <p id="auth-password-help" className="help-text mt-1">Three or four unrelated words work well.</p>}
             </div>
 
             {needsSetupToken && (

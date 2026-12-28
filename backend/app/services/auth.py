@@ -133,7 +133,15 @@ def is_sso_configured(mode: Optional[str] = None) -> bool:
 # Password Hashing (stdlib scrypt — memory-hard, zero external deps)
 # ---------------------------------------------------------------------------
 
-def _scrypt_derive(password: str, salt: bytes, n: int = 2**14, r: int = 8, p: int = 1, dklen: int = 32) -> bytes:
+# OWASP's 16 MiB setting. Its 128 MiB one is as strong, but a few sign-ins at once would fill a small server.
+_SCRYPT_N, _SCRYPT_R, _SCRYPT_P = 2**14, 8, 5
+_SCRYPT_PREFIX = f"scrypt${_SCRYPT_N}${_SCRYPT_R}${_SCRYPT_P}$"
+_OLD_SCRYPT_PREFIX = "scrypt$16384$8$1$"  # used before, with a fifth of the work
+
+
+def _scrypt_derive(
+    password: str, salt: bytes, n: int = _SCRYPT_N, r: int = _SCRYPT_R, p: int = _SCRYPT_P, dklen: int = 32
+) -> bytes:
     if hasattr(hashlib, "scrypt"):
         return hashlib.scrypt(password.encode("utf-8"), salt=salt, n=n, r=r, p=p, dklen=dklen)
     from cryptography.hazmat.primitives.kdf.scrypt import Scrypt
@@ -143,8 +151,7 @@ def _scrypt_derive(password: str, salt: bytes, n: int = 2**14, r: int = 8, p: in
 
 def hash_password(password: str) -> str:
     salt = secrets.token_bytes(16)
-    digest = _scrypt_derive(password, salt=salt, n=2**14, r=8, p=1, dklen=32)
-    return f"scrypt$16384$8$1${salt.hex()}${digest.hex()}"
+    return f"{_SCRYPT_PREFIX}{salt.hex()}${_scrypt_derive(password, salt).hex()}"
 
 
 def verify_password(password: str, stored_hash: str) -> bool:
@@ -161,6 +168,78 @@ def verify_password(password: str, stored_hash: str) -> bool:
     except ValueError:
         return False
     return hmac.compare_digest(computed, expected)
+
+
+def verify_login_password(password: str, stored_hash: str) -> bool:
+    """Check a password at sign-in. A wrong one always costs the same work, whether the account is missing,
+    has no password or still has an older hash, so the time taken doesn't show which accounts exist."""
+    if verify_password(password, stored_hash):
+        return True
+    done = 1 if stored_hash.startswith(_OLD_SCRYPT_PREFIX) else _SCRYPT_P if stored_hash.startswith(_SCRYPT_PREFIX) else 0
+    if done < _SCRYPT_P:
+        _scrypt_derive(password, bytes(16), p=_SCRYPT_P - done)
+    return False
+
+
+def upgrade_password_hash(conn: sqlite3.Connection, user_id: int, password: str, stored_hash: str) -> None:
+    """Replace a hash made with older settings, now that the password is known to be right."""
+    if not stored_hash.startswith(_SCRYPT_PREFIX):
+        conn.execute(
+            "UPDATE users SET password_hash = ? WHERE id = ? AND password_hash = ?;",
+            (hash_password(password), user_id, stored_hash),
+        )
+        conn.commit()
+
+
+# Compared after dropping spaces, dots, dashes, and digits and symbols at either end, and reading 0 as o, @ as a and so on.
+_COMMON_PASSWORDS = frozenset("""
+    password passwort passphrase pass word login logon signin user username admin administrator root guest owner manager
+    default temp temporary changeme change secret private secure security access letmein welcome hello helloworld hi
+    test testing tester demo example sample qwerty qwertz azerty abc abcd abcdef computer internet server system windows
+    google facebook apple samsung microsoft office work company agency business marketing proposal tender bid
+    my your new the this is me one love iloveyou loveyou lovely forever family friends mother father baby babygirl
+    monkey dragon tiger lion eagle horse dolphin butterfly shadow master killer hunter ranger ninja phoenix matrix
+    superman batman spiderman starwars pokemon football soccer baseball basketball hockey tennis cricket golf rugby
+    liverpool arsenal chelsea everton tottenham rangers celtic barcelona juventus yankees london england scotland
+    michael jennifer jordan michelle charlie ashley daniel jessica thomas robert matthew andrew joshua george nicole
+    summer winter spring autumn january february march april may june july august september october november december
+    monday tuesday wednesday thursday friday saturday sunday sunshine flower rainbow princess angel jesus blessed heaven
+    chocolate cookie cheese banana orange purple yellow silver golden diamond ginger pepper coffee
+    mustang ferrari mercedes porsche corvette harley money freedom whatever nothing trustno trustnoone
+""".split())
+_LOOKALIKES = str.maketrans("@43105$7", "aaeiosst")
+_RUNS = [
+    run
+    for row in ("01234567890", "abcdefghijklmnopqrstuvwxyz", "qwertyuiop", "asdfghjkl", "zxcvbnm", "!@#$%^&*()", "1q2w3e4r5t6y7u8i9o0p", "1qaz2wsx3edc4rfv5tgb6yhn7ujm")
+    for run in (row, row[::-1])
+]
+_NOT_LETTERS = "0123456789!\"#$%&'()*+,/:;<=>?@[\\]^`{|}~£€"
+
+
+def _is_keyboard_pattern(text: str) -> bool:
+    """Whether text is nothing but runs like 1234, qwerty or cba, each at least three long."""
+    start = 0
+    while start < len(text):
+        length = next((n for n in range(min(30, len(text) - start), 2, -1) if any(text[start:start + n] in run for run in _RUNS)), 0)
+        if not length:
+            return False
+        start += length
+    return True
+
+
+def is_easy_to_guess(password: str, email: str = "", full_name: str = "") -> bool:
+    """Whether a new password is one of the first things an attacker would try for this person."""
+    text = re.sub(r"[\s._-]", "", password.lower())
+    core = text.strip(_NOT_LETTERS)
+    if len(set(text)) < 5 or (text.isdigit() and len(text) < 12) or _is_keyboard_pattern(text) or (core and _is_keyboard_pattern(core)):
+        return True
+    known = _COMMON_PASSWORDS | {w for w in re.split(r"[\W\d_]+", f"{email} {full_name}".lower()) if len(w) > 2}
+    readings = (core.translate(_LOOKALIKES), text.translate(_LOOKALIKES).strip(_NOT_LETTERS), re.sub(r"[^a-z]", "", core))
+    for word in readings:
+        # One known word, or two together, such as "adminpassword"
+        if word in known or any(word[:i] in known and word[i:] in known for i in range(1, len(word))):
+            return True
+    return False
 
 
 # ---------------------------------------------------------------------------

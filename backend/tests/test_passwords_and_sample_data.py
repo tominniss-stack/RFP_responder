@@ -1,5 +1,6 @@
 """Changing and resetting passwords, starting without sample data, and refusing values the database can't hold."""
 
+import hashlib
 import json
 import os
 import subprocess
@@ -12,6 +13,7 @@ from fastapi.testclient import TestClient
 import app.database as app_db
 from app.main import app
 from app.models import SEED_KB_DOCUMENTS, SEED_PRICE_ITEMS
+from app.services.auth import is_easy_to_guess
 from tests.test_review_and_input_safety import PASSWORD, ROOT, _AppTest
 
 NEW_PASSWORD = "AnotherPassword456!"
@@ -112,6 +114,87 @@ class TestPasswords(_AppTest):
         done = run("Admin@ex.com")
         self.assertEqual(done.returncode, 0, done.stderr)
         self.assertEqual(self._reset(self.other, done.stdout.strip().rsplit("/", 1)[1]), 200)
+
+
+    def test_easy_passwords_are_refused_wherever_one_is_chosen(self):
+        for easy in (
+            "password", "Password1!", "P@ssw0rd2026", "12345678", "01011990", "83749201", "qwertyuiop", "Qwerty123!", "1q2w3e4r!", "abcd1234",
+            "aaaaaaaa", "1212121212", "Summer2026!", "letmein99", "$unshine", "admin-password", "hunter2-hunter2", "trustno1!!", "!@#$%^&*",
+        ):
+            self.assertTrue(is_easy_to_guess(easy), easy)
+        for mine in ("Morgan2026!", "morgan.lee1", "Fernhill99", "leepassword1"):
+            self.assertTrue(is_easy_to_guess(mine, "morgan.lee@fernhill.example", "Morgan Lee"), mine)
+            self.assertFalse(is_easy_to_guess("copper-violin-harbour", "morgan.lee@fernhill.example", "Morgan Lee"))
+        for good in (PASSWORD, NEW_PASSWORD, "copper violin harbour", "x7Kq92mZ", "summer cheese banana freedom", "пароль-зелёный-чай", "849302857163"):
+            self.assertFalse(is_easy_to_guess(good), good)
+
+        easy = "Password123!"
+        new_user = {"email": "new@ex.com", "role": "viewer", "password": easy}
+        self.assertEqual(self.client.post("/api/auth/users", json=new_user).status_code, 422)
+        token = self._link("viewer")
+        self.assertEqual(self._reset(self.other, token, easy), 422)
+        self.assertEqual(self._reset(self.other, token), 200)  # the link was not used up
+        self.login("editor")
+        for _ in range(9):  # choosing a poor password is not a wrong guess, so it never blocks anyone
+            res = self.client.post("/api/auth/password", json={"current_password": PASSWORD, "new_password": easy})
+            self.assertEqual(res.status_code, 422)
+        self.assertIn("too easy to guess", res.json()["detail"])
+        self.assertEqual(self._sign_in(self.other, "editor"), 200)
+
+    def test_the_first_administrator_cannot_have_an_easy_password(self):
+        with app_db.get_db_context() as conn:
+            conn.execute("DELETE FROM users;")
+        fresh = TestClient(app, raise_server_exceptions=False)
+        body = {"email": "boss@ex.com", "password": "Welcome2026!"}
+        self.assertEqual(fresh.post("/api/auth/bootstrap", json=body).status_code, 422)
+        self.assertEqual(fresh.post("/api/auth/bootstrap", json={**body, "password": PASSWORD}).status_code, 201)
+
+    def _store_hash(self, email, value):
+        with app_db.get_db_context() as conn:
+            conn.execute("UPDATE users SET password_hash = ? WHERE email = ?;", (value, email))
+
+    def _stored_hash(self, email):
+        with app_db.get_db_context() as conn:
+            return conn.execute("SELECT password_hash FROM users WHERE email = ?;", (email,)).fetchone()[0]
+
+    def test_older_hashes_still_work_and_are_strengthened_at_sign_in(self):
+        salt = b"s" * 16
+        older = f"scrypt$16384$8$1${salt.hex()}${hashlib.scrypt(PASSWORD.encode(), salt=salt, n=2**14, r=8, p=1, dklen=32).hex()}"
+        self._store_hash("editor@ex.com", older)
+        self.assertEqual(self._sign_in(self.other, "editor", "wrong"), 401)
+        self.assertEqual(self._stored_hash("editor@ex.com"), older)
+        self.assertEqual(self._sign_in(self.other, "editor"), 200)
+        stronger = self._stored_hash("editor@ex.com")
+        self.assertTrue(stronger.startswith("scrypt$16384$8$5$"))
+        self.assertTrue(self._signed_in(self.other))
+        self.assertEqual(self._sign_in(self.other, "editor"), 200)
+        self.assertEqual(self._stored_hash("editor@ex.com"), stronger)
+
+    def test_a_wrong_password_takes_the_same_work_whoever_it_is_for(self):
+        self._store_hash("editor@ex.com", f"scrypt$16384$8$1${'00' * 16}${'00' * 32}")
+        self._store_hash("viewer@ex.com", "")
+        for who in ("editor", "viewer", "admin", "nobody"):  # older hash, no password, current hash, no such account
+            with patch("app.services.auth.hashlib.scrypt", wraps=hashlib.scrypt) as scrypt:
+                self.assertEqual(self._sign_in(self.other, who, "wrong"), 401)
+            self.assertEqual(sum(call.kwargs["p"] for call in scrypt.call_args_list), 5, who)
+            self.assertEqual({call.kwargs["n"] for call in scrypt.call_args_list}, {2**14}, who)
+
+    def test_backups_can_only_be_read_by_the_account_that_made_them(self):
+        def run(*args):
+            done = subprocess.run([sys.executable, str(ROOT / "scripts" / "backup.py"), *args], env=env, capture_output=True, text=True)
+            self.assertEqual(done.returncode, 0, done.stderr)
+
+        def mode(path):
+            return oct(os.stat(path).st_mode & 0o777)
+
+        out, back = os.path.join(self._tmp.name, "backups"), os.path.join(self._tmp.name, "restored")
+        env = {**os.environ, "DATABASE_PATH": self.db_path, "UPLOAD_DIR": os.path.join(self._tmp.name, "none")}
+        run("backup", "--out", out)
+        archive = os.path.join(out, os.listdir(out)[0])
+        self.assertEqual((mode(out), mode(archive)), ("0o700", "0o600"))
+        env.update(DATABASE_PATH=os.path.join(back, "rfp.db"), UPLOAD_DIR=os.path.join(back, "uploads"))
+        run("restore", "--archive", archive)
+        self.assertEqual(mode(env["DATABASE_PATH"]), "0o600")
 
 
 class TestSampleData(_AppTest):

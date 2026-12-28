@@ -185,6 +185,8 @@ def main() -> int:
     p_res.add_argument("--force", action="store_true", help="Overwrite existing DB file")
 
     args = parser.parse_args()
+    # Backups hold every bid and the password hashes, so only the account running this may read them
+    os.umask(0o077)
     if args.cmd == "backup":
         return cmd_backup(args)
     if args.cmd == "verify":

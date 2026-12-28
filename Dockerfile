@@ -27,16 +27,21 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
 WORKDIR /app
 
 COPY backend/requirements.txt ./requirements.txt
-RUN pip install --no-cache-dir -r requirements.txt
+# pip is only needed for this step, and is one more thing to keep patched
+RUN pip install --no-cache-dir -r requirements.txt \
+ && pip uninstall -y --root-user-action=ignore pip \
+ && rm -rf /usr/local/lib/python3.*/ensurepip
 
 COPY backend/app ./app
 COPY backend/run.py ./run.py
 COPY scripts/backup.py ./scripts/backup.py
 COPY --from=frontend-build /build/frontend/dist ./static
 
+# The app can write to its data, but not to its own code
 RUN addgroup --system appgroup && adduser --system --ingroup appgroup appuser \
  && mkdir -p /data/uploads /data/logs /data/chromadb \
- && chown -R appuser:appgroup /data /app
+ && chown -R appuser:appgroup /data \
+ && chmod -R a+rX,go-w /app
 
 USER appuser
 
