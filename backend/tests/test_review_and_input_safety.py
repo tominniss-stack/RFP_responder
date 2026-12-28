@@ -19,6 +19,7 @@ from unittest.mock import patch
 from fastapi.testclient import TestClient
 
 import app.database as app_db
+import app.services.auth as auth_service
 from app.main import app
 from app.services.review import bid_content_version
 
@@ -339,6 +340,67 @@ class TestDeploymentsFailClosed(_AppTest):
                 codes = [attempt(header, attacker, f"nobody{number}-{i}@ex.com", "wrong", extra=f"10.0.0.{i}") for i in range(21)]
                 self.assertEqual((codes[0], codes[-1]), (401, 429))
                 self.assertEqual(attempt(header, visitor, "admin@ex.com", PASSWORD), 200)
+
+    def _attempt(self, email, password, ip, device=None):
+        """Sign in from `ip`; returns the status and the device cookie the browser then holds."""
+        self.client.cookies.clear()
+        if device:
+            self.client.cookies.set("rfp_device", device)
+        res = self.client.post("/api/auth/login", json={"email": email, "password": password}, headers={"X-Forwarded-For": ip})
+        return res.status_code, res.cookies.get("rfp_device", device)
+
+    def test_other_peoples_guesses_cannot_lock_someone_out_of_their_own_browser(self):
+        self.use_logins("editor")
+        os.environ["TRUST_PROXY"] = "1"
+        self.addCleanup(os.environ.pop, "TRUST_PROXY", None)
+        _, device = self._attempt("admin@ex.com", PASSWORD, "198.51.100.1")
+        self.assertTrue(device)
+        self.assertEqual([self._attempt("admin@ex.com", "wrong", f"203.0.113.{i}")[0] for i in range(11)][-1], 429)
+        self.assertEqual(self._attempt("admin@ex.com", PASSWORD, "198.51.100.1")[0], 429)  # an unknown browser still waits
+        self.assertEqual(self._attempt("admin@ex.com", PASSWORD, "198.51.100.1", "made-up")[0], 429)
+        status, renewed = self._attempt("admin@ex.com", PASSWORD, "198.51.100.1", device)
+        self.assertEqual(status, 200)
+        self.assertNotEqual(renewed, device)
+        self.assertEqual(self._attempt("admin@ex.com", PASSWORD, "198.51.100.1", device)[0], 429)  # replaced by the renewed one
+
+        # It is not a way round the limits: it has its own, and only works for the person it was given to.
+        self.assertEqual([self._attempt("admin@ex.com", "wrong", f"203.0.113.{i}", renewed)[0] for i in range(9)], [401] * 8 + [429])
+        # For anyone else, the ordinary limit of ten applies.
+        self.assertEqual([self._attempt("editor@ex.com", "wrong", f"203.0.113.{i}", renewed)[0] for i in range(11)], [401] * 10 + [429])
+
+    def test_a_shared_browser_stays_known_to_everyone_who_uses_it(self):
+        self.use_logins("editor")
+        _, device = self._attempt("admin@ex.com", PASSWORD, "198.51.100.1")
+        _, device = self._attempt("editor@ex.com", PASSWORD, "198.51.100.1", device)
+        with app_db.get_db_context() as conn:
+            known = conn.execute("SELECT COUNT(DISTINCT token_hash), COUNT(*) FROM known_devices WHERE token_hash = ?;", (auth_service._hash_token(device),)).fetchone()
+            self.assertEqual(tuple(known), (1, 2))
+            conn.execute("DELETE FROM users WHERE email = 'editor@ex.com';")
+            self.assertEqual(conn.execute("SELECT COUNT(*) FROM known_devices WHERE token_hash = ?;", (auth_service._hash_token(device),)).fetchone()[0], 1)
+        for _ in range(auth_service._MAX_DEVICES_PER_USER + 5):
+            with app_db.get_db_context() as conn:
+                auth_service.remember_device(conn, 1)
+        with app_db.get_db_context() as conn:
+            self.assertEqual(conn.execute("SELECT COUNT(*) FROM known_devices;").fetchone()[0], auth_service._MAX_DEVICES_PER_USER)
+
+    def test_changing_address_on_one_connection_does_not_avoid_the_limit(self):
+        self.use_logins()
+        os.environ["TRUST_PROXY"] = "1"
+        self.addCleanup(os.environ.pop, "TRUST_PROXY", None)
+        same_connection = {
+            "IPv6": lambda i: f"2001:db8:1:2::{i:x}",
+            "IPv4 with ports": lambda i: f"203.0.113.7:{50000 + i}",
+            "IPv4 written as IPv6": lambda i: "::ffff:203.0.113.8" if i % 2 else "203.0.113.8",
+            "IPv6 with ports": lambda i: f"[2001:db8:9:2::{i:x}]:{50000 + i}",
+        }
+        for name, address in same_connection.items():
+            with self.subTest(name):
+                codes = [self._attempt(f"{name}-{i}@ex.com", "wrong", address(i))[0] for i in range(22)]
+                self.assertEqual(codes, [401] * 20 + [429] * 2)
+        self.assertEqual(self._attempt("admin@ex.com", PASSWORD, "2001:db8:1:3::1")[0], 200)  # the next connection along
+        self.assertEqual(len(auth_service._address_groups("2001:db8:1:2::1")), 2)
+        self.assertEqual(auth_service._address_groups("2001:db8:1:2::1")[1], auth_service._address_groups("2001:db8:1:ff::9")[1])
+        self.assertEqual(auth_service._address_groups("unknown"), [("unknown", 20)])
 
     def test_heroku_style_hosts_start_in_production_mode(self):
         self.assertIn("APP_ENV=${APP_ENV:-production} ", (ROOT / "Procfile").read_text())

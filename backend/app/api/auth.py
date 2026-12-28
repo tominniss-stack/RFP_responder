@@ -17,6 +17,8 @@ from app.schemas import (
     UserResponse,
 )
 from app.services.auth import (
+    DEVICE_COOKIE_NAME,
+    DEVICE_TTL_SECONDS,
     SESSION_COOKIE_NAME,
     SESSION_TTL_SECONDS,
     Principal,
@@ -31,6 +33,7 @@ from app.services.auth import (
     lookup_session,
     record_audit_event,
     release_login_attempt,
+    remember_device,
     require_roles,
     reserve_login_attempt,
     verify_password,
@@ -107,13 +110,13 @@ def _cookie_flags() -> dict:
     return {"httponly": True, "samesite": samesite, "secure": secure_cookie, "path": "/"}
 
 
-def _set_session_cookie(response: Response, token: str) -> None:
-    response.set_cookie(
-        key=SESSION_COOKIE_NAME,
-        value=token,
-        max_age=SESSION_TTL_SECONDS,
-        **_cookie_flags(),
-    )
+def _sign_in(request: Request, response: Response, conn: sqlite3.Connection, user_id: int) -> None:
+    """Start a session, and remember this browser so other people's wrong passwords can't block it."""
+    flags = _cookie_flags()
+    session = create_session(conn, user_id)
+    device = remember_device(conn, user_id, request.cookies.get(DEVICE_COOKIE_NAME, ""))
+    response.set_cookie(key=SESSION_COOKIE_NAME, value=session, max_age=SESSION_TTL_SECONDS, **flags)
+    response.set_cookie(key=DEVICE_COOKIE_NAME, value=device, max_age=DEVICE_TTL_SECONDS, **flags)
 
 
 @router.get("/status", response_model=AuthStatusResponse)
@@ -168,6 +171,7 @@ def auth_status(request: Request, conn: sqlite3.Connection = Depends(get_db)):
 @router.post("/bootstrap", status_code=status.HTTP_201_CREATED)
 def bootstrap_admin(
     payload: AuthBootstrapRequest,
+    request: Request,
     response: Response,
     conn: sqlite3.Connection = Depends(get_db),
 ):
@@ -206,8 +210,7 @@ def bootstrap_admin(
         conn.rollback()
         raise
 
-    token = create_session(conn, user_id)
-    _set_session_cookie(response, token)
+    _sign_in(request, response, conn, user_id)
     principal = Principal(user_id=user_id, email=email, full_name=payload.full_name.strip() or email, role="admin", provider="local")
     record_audit_event(conn, principal, "auth.bootstrap", "user", str(user_id), f"Initial admin {email} created")
     return {"user": principal.to_dict()}
@@ -229,7 +232,8 @@ def login(
 
     ip = _client_ip(request)
     email = payload.email.strip().lower()
-    reserved = reserve_login_attempt(ip, email, conn)
+    device = request.cookies.get(DEVICE_COOKIE_NAME, "")
+    reserved = reserve_login_attempt(ip, email, conn, device)
     if reserved is None:
         raise HTTPException(
             status_code=status.HTTP_429_TOO_MANY_REQUESTS,
@@ -245,9 +249,8 @@ def login(
             detail="Invalid email or password.",
         )
 
-    release_login_attempt(ip, email, reserved, conn)
-    token = create_session(conn, row["id"])
-    _set_session_cookie(response, token)
+    release_login_attempt(ip, email, reserved, conn, device)
+    _sign_in(request, response, conn, row["id"])
     principal = Principal(
         user_id=row["id"],
         email=row["email"],

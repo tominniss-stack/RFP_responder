@@ -15,6 +15,7 @@ Controlled by the AUTH_MODE environment variable:
 import base64
 import hashlib
 import hmac
+import ipaddress
 import json
 import os
 import re
@@ -32,6 +33,9 @@ from app.database import get_db
 
 SESSION_COOKIE_NAME = "rfp_session"
 SESSION_TTL_SECONDS = 60 * 60 * 24 * 7  # 7 days
+DEVICE_COOKIE_NAME = "rfp_device"
+DEVICE_TTL_SECONDS = 60 * 60 * 24 * 180  # 180 days
+_MAX_DEVICES_PER_USER = 20
 SUPPORTED_AUTH_MODES = ("disabled", "local", "clerk", "auth0", "okta")
 VALID_ROLES = ("admin", "brand_lead", "editor", "viewer")
 
@@ -39,9 +43,13 @@ VALID_ROLES = ("admin", "brand_lead", "editor", "viewer")
 #   - (ip, email): 8 failed attempts
 #   - ip across all emails (password-spray guard): 20 failed attempts
 #   - email across all IPs (distributed brute-force guard): 10 failed attempts
+#   - a browser that person has signed in from before: 8 failed attempts, counted on its own, so
+#     somebody else's guesses can't lock them out
+# "ip" is one connection: an IPv6 connection owns a whole /64 of addresses, and a site often a /48.
 _LOGIN_WINDOW_SECONDS = 300.0
 _LOGIN_MAX_ATTEMPTS = 8
 _LOGIN_IP_MAX_ATTEMPTS = 20
+_LOGIN_IPV6_SITE_MAX_ATTEMPTS = 100
 _LOGIN_EMAIL_MAX_ATTEMPTS = 10
 
 # JWKS cache: {jwks_url: (fetched_at_epoch, keys_list)}
@@ -209,22 +217,78 @@ def lookup_session(conn: sqlite3.Connection, raw_token: str) -> Optional[Princip
 # Login Rate Limiter
 # ---------------------------------------------------------------------------
 
-def _throttle_key(ip: str, email: str) -> str:
-    return f"{ip}:{(email or '').strip().lower()}"
-
-
-def _login_buckets(ip: str, email: str) -> List[Tuple[str, int]]:
-    norm_email = (email or "").strip().lower()
-    buckets: List[Tuple[str, int]] = [
-        (f"login:{ip}:{norm_email}", _LOGIN_MAX_ATTEMPTS),
-        (f"login_ip:{ip}", _LOGIN_IP_MAX_ATTEMPTS),
+def _address_groups(ip: str) -> List[Tuple[str, int]]:
+    """The networks an address is counted under, narrowest first, with the failures allowed from each."""
+    with_port = re.fullmatch(r"\[([^\]]+)\](?::\d+)?|([\d.]+):\d+", ip)  # some proxies add the port
+    bare = (with_port.group(1) or with_port.group(2)) if with_port else ip
+    try:
+        address = ipaddress.ip_address(bare)
+    except ValueError:
+        return [(ip[:64], _LOGIN_IP_MAX_ATTEMPTS)]
+    if address.version == 6 and address.ipv4_mapped:
+        address = address.ipv4_mapped
+    if address.version == 4:
+        return [(str(address), _LOGIN_IP_MAX_ATTEMPTS)]
+    return [
+        (str(ipaddress.IPv6Network((int(address), 64), strict=False)), _LOGIN_IP_MAX_ATTEMPTS),
+        (str(ipaddress.IPv6Network((int(address), 48), strict=False)), _LOGIN_IPV6_SITE_MAX_ATTEMPTS),
     ]
-    if norm_email:
-        buckets.append((f"login_email:{norm_email}", _LOGIN_EMAIL_MAX_ATTEMPTS))
+
+
+def _login_buckets(ip: str, email: str, device_hash: str = "") -> List[Tuple[str, int]]:
+    """The limits an attempt counts towards. The first one belongs to this visitor and this email alone."""
+    if device_hash:
+        return [(f"login_device:{device_hash}:{email}", _LOGIN_MAX_ATTEMPTS)]
+    groups = _address_groups(ip)
+    buckets = [(f"login:{groups[0][0]}:{email}", _LOGIN_MAX_ATTEMPTS)]
+    buckets += [(f"login_ip:{network}", limit) for network, limit in groups]
+    if email:
+        buckets.append((f"login_email:{email}", _LOGIN_EMAIL_MAX_ATTEMPTS))
     return buckets
 
 
-def reserve_login_attempt(ip: str, email: str, conn: sqlite3.Connection) -> Optional[List[int]]:
+def _known_device(conn: sqlite3.Connection, raw_token: str, email: str) -> str:
+    """The device's hash when this person has signed in from it before, otherwise an empty string."""
+    if not raw_token:
+        return ""
+    token_hash = _hash_token(raw_token)
+    known = conn.execute(
+        """
+        SELECT 1 FROM known_devices d JOIN users u ON u.id = d.user_id
+        WHERE d.token_hash = ? AND lower(u.email) = ? AND d.expires_at > ?;
+        """,
+        (token_hash, email, time.time()),
+    ).fetchone()
+    return token_hash if known else ""
+
+
+def remember_device(conn: sqlite3.Connection, user_id: int, previous_token: str = "") -> str:
+    """Record the browser a user just signed in from and return its new token.
+
+    A browser several people use stays known to each of them.
+    """
+    now = time.time()
+    raw_token = secrets.token_urlsafe(32)
+    token_hash = _hash_token(raw_token)
+    if previous_token:
+        conn.execute("UPDATE known_devices SET token_hash = ? WHERE token_hash = ?;", (token_hash, _hash_token(previous_token)))
+    conn.execute(
+        "INSERT OR REPLACE INTO known_devices (token_hash, user_id, expires_at) VALUES (?, ?, ?);",
+        (token_hash, user_id, now + DEVICE_TTL_SECONDS),
+    )
+    conn.execute(
+        """
+        DELETE FROM known_devices WHERE expires_at < ? OR (user_id = ? AND token_hash NOT IN (
+            SELECT token_hash FROM known_devices WHERE user_id = ? ORDER BY expires_at DESC LIMIT ?
+        ));
+        """,
+        (now, user_id, user_id, _MAX_DEVICES_PER_USER),
+    )
+    conn.commit()
+    return raw_token
+
+
+def reserve_login_attempt(ip: str, email: str, conn: sqlite3.Connection, device_token: str = "") -> Optional[List[int]]:
     """Count this attempt against every login limit before the password is checked.
 
     Returns the reserved row ids, or None when a limit has been reached. Checking and counting happen in
@@ -234,7 +298,7 @@ def reserve_login_attempt(ip: str, email: str, conn: sqlite3.Connection) -> Opti
     conn.commit()
     conn.execute("BEGIN IMMEDIATE;")
     try:
-        buckets = _login_buckets(ip, email)
+        buckets = _login_buckets(ip, email, _known_device(conn, device_token, email))
         for key, max_attempts in buckets:
             cnt = conn.execute(
                 "SELECT COUNT(*) FROM rate_limit_events WHERE bucket = ? AND created_at > ?;",
@@ -255,14 +319,17 @@ def reserve_login_attempt(ip: str, email: str, conn: sqlite3.Connection) -> Opti
         raise
 
 
-def release_login_attempt(ip: str, email: str, reserved: List[int], conn: sqlite3.Connection) -> None:
-    """After a correct password, forget this attempt and earlier failures for the same (ip, email).
+def release_login_attempt(
+    ip: str, email: str, reserved: List[int], conn: sqlite3.Connection, device_token: str = ""
+) -> None:
+    """After a correct password, forget this attempt and this visitor's earlier failures for the email.
 
     Other failures still count towards the per-IP and per-email limits, so attackers cannot reset those
     with a burner login.
     """
+    own_bucket = _login_buckets(ip, email, _known_device(conn, device_token, email))[0][0]
     conn.executemany("DELETE FROM rate_limit_events WHERE id = ?;", [(i,) for i in reserved])
-    conn.execute("DELETE FROM rate_limit_events WHERE bucket = ?;", (f"login:{_throttle_key(ip, email)}",))
+    conn.execute("DELETE FROM rate_limit_events WHERE bucket = ?;", (own_bucket,))
     conn.commit()
 
 

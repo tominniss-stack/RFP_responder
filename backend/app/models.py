@@ -196,6 +196,15 @@ CREATE TABLE IF NOT EXISTS sessions (
     created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
 );
 
+-- 12b. Browsers each local user has signed in from (stored hashed). They grant no access; they only keep
+-- other people's wrong passwords from blocking that user's sign-in.
+CREATE TABLE IF NOT EXISTS known_devices (
+    token_hash TEXT NOT NULL,
+    user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    expires_at REAL NOT NULL,
+    PRIMARY KEY (token_hash, user_id)
+);
+
 -- 13. Append-only security & operational audit log
 CREATE TABLE IF NOT EXISTS audit_log (
     id INTEGER PRIMARY KEY AUTOINCREMENT,

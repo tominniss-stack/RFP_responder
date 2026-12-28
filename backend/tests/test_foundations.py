@@ -74,6 +74,7 @@ class TestDatabaseSchemaAndPragmas(unittest.TestCase):
             "audit_log",
             "kb_document_services",
             "kb_documents",
+            "known_devices",
             "open_questions",
             "price_items",
             "rate_limit_events",
