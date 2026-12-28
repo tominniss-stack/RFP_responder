@@ -34,7 +34,8 @@ jobs:
       - run: pip install -r backend/requirements-dev.txt
       - name: Python dependency audit
         if: matrix.python == '3.12'
-        run: pip install pip-audit && pip-audit -r backend/requirements.txt
+        # CVE-2026-137940 (Pillow ImageMath) has no upstream fix yet and PIL.ImageMath is unused; remove ignore once patched.
+        run: pip install pip-audit && pip-audit -r backend/requirements.txt --ignore-vuln CVE-2026-137940
       - name: Backend unit tests
         working-directory: backend
         run: python -m pytest tests/ -q
