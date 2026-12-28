@@ -26,19 +26,10 @@ def seed_kb_documents(conn: sqlite3.Connection = Depends(get_db)):
     Provides a one-click way to populate an empty workspace so retrieval, outcome
     biasing and provenance can be demonstrated immediately.
     """
-    from app.models import SEED_KB_DOCUMENTS
+    from app.models import seed_sample_documents
 
     before = conn.execute("SELECT COUNT(*) FROM kb_documents;").fetchone()[0]
-    for doc in SEED_KB_DOCUMENTS:
-        conn.execute(
-            "INSERT OR IGNORE INTO kb_documents (id, type, title, content, outcome) VALUES (?, ?, ?, ?, ?);",
-            (doc["id"], doc["type"], doc["title"], doc["content"], doc["outcome"]),
-        )
-        for sid in doc.get("service_ids", []):
-            conn.execute(
-                "INSERT OR IGNORE INTO kb_document_services (kb_document_id, service_id) VALUES (?, ?);",
-                (doc["id"], sid),
-            )
+    seed_sample_documents(conn)
     conn.commit()
     sync_vector_store_from_db(conn)
     after = conn.execute("SELECT COUNT(*) FROM kb_documents;").fetchone()[0]
@@ -115,7 +106,8 @@ async def upload_kb_document(
     title = (fields.get("title") or filename.rsplit(".", 1)[0].replace("_", " ").replace("-", " ")).strip()
 
     exclude_flag = 1 if fields.get("exclude_from_learning", "").lower() in ("1", "true", "yes", "on") else 0
-    nameable = fields.get("client_nameable", "").lower() not in ("0", "false", "no", "off")
+    # Anything unclear counts as no: naming a client who said not to can't be undone.
+    nameable = str(fields.get("client_nameable", "true")).strip().lower() in ("1", "true", "yes", "on")
     details = {name: fields.get(name, "").strip() for name in ("sector", "key_metrics", "accreditation_expiry")}
     for name, value in details.items():
         limit = next(m.max_length for m in KBDocumentCreate.model_fields[name].metadata if hasattr(m, "max_length"))

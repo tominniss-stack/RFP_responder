@@ -9,7 +9,9 @@ Contains:
 - Pre-populated default services
 """
 
+import os
 import sqlite3
+from typing import List, Tuple
 
 # ---------------------------------------------------------------------------
 # Default Prompts & Seed Data
@@ -205,6 +207,13 @@ CREATE TABLE IF NOT EXISTS known_devices (
     user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
     expires_at REAL NOT NULL,
     PRIMARY KEY (token_hash, user_id)
+);
+
+-- 12c. One-time links for choosing a new password (stored hashed), at most one per user
+CREATE TABLE IF NOT EXISTS password_resets (
+    token_hash TEXT PRIMARY KEY,
+    user_id INTEGER NOT NULL UNIQUE REFERENCES users(id) ON DELETE CASCADE,
+    expires_at REAL NOT NULL
 );
 
 -- 13. Append-only security & operational audit log
@@ -543,8 +552,53 @@ SEED_KB_DOCUMENTS = [
 ]
 
 
+def seed_sample_prices(conn: sqlite3.Connection) -> None:
+    """Insert the sample rate card, skipping ids already in use and services that were deleted."""
+    for item in SEED_PRICE_ITEMS:
+        conn.execute(
+            """
+            INSERT OR IGNORE INTO price_items (id, service_id, description, unit, amount)
+            SELECT ?, id, ?, ?, ? FROM services WHERE id = ?;
+            """,
+            (item[0], *item[2:], item[1]),
+        )
+
+
+def seed_sample_documents(conn: sqlite3.Connection) -> None:
+    """Insert the sample knowledge base documents, skipping ids already in use."""
+    for doc in SEED_KB_DOCUMENTS:
+        added = conn.execute(
+            "INSERT OR IGNORE INTO kb_documents (id, type, title, content, outcome) VALUES (?, ?, ?, ?, ?);",
+            (doc["id"], doc["type"], doc["title"], doc["content"], doc["outcome"]),
+        ).rowcount
+        for sid in doc.get("service_ids", []) if added else []:
+            conn.execute(
+                "INSERT OR IGNORE INTO kb_document_services (kb_document_id, service_id) SELECT ?, id FROM services WHERE id = ?;",
+                (doc["id"], sid),
+            )
+
+
+def remove_sample_data(conn: sqlite3.Connection) -> Tuple[int, List[int]]:
+    """Delete samples nobody has edited. Returns how many prices went, and the ids of the documents."""
+    prices = sum(
+        conn.execute(
+            "DELETE FROM price_items WHERE id = ? AND description = ? AND unit = ? AND amount = ?;", (item[0], *item[2:])
+        ).rowcount
+        for item in SEED_PRICE_ITEMS
+    )
+    documents = [
+        doc["id"]
+        for doc in SEED_KB_DOCUMENTS
+        if conn.execute(
+            "DELETE FROM kb_documents WHERE id = ? AND title = ? AND content = ?;", (doc["id"], doc["title"], doc["content"])
+        ).rowcount
+    ]
+    return prices, documents
+
+
 def seed_defaults(conn: sqlite3.Connection) -> None:
-    """Idempotently insert default singleton settings, services, price items, and KB documents."""
+    """On the first start, insert the settings row, default services and (outside production) sample data."""
+    first_run = not conn.execute("SELECT 1 FROM settings WHERE id = 1;").fetchone()
     # Seed settings singleton if not already existing
     conn.execute(
         """
@@ -556,38 +610,18 @@ def seed_defaults(conn: sqlite3.Connection) -> None:
         (DEFAULT_CLASSIFICATION_MODEL, DEFAULT_GENERATION_MODEL, DEFAULT_SYSTEM_PROMPT, DEFAULT_TONE_PROMPT)
     )
 
-    # Seed default services
+    if not first_run:
+        return  # anything missing now was deleted on purpose
+
     for service_name in DEFAULT_SERVICES:
-        conn.execute(
-            "INSERT OR IGNORE INTO services (name) VALUES (?);",
-            (service_name,)
-        )
+        conn.execute("INSERT OR IGNORE INTO services (name) VALUES (?);", (service_name,))
 
-    # Seed default price items
-    for item in SEED_PRICE_ITEMS:
-        conn.execute(
-            """
-            INSERT OR IGNORE INTO price_items (id, service_id, description, unit, amount)
-            VALUES (?, ?, ?, ?, ?);
-            """,
-            item,
-        )
-
-    # Seed default KB documents and service links
-    for doc in SEED_KB_DOCUMENTS:
-        conn.execute(
-            """
-            INSERT OR IGNORE INTO kb_documents (id, type, title, content, outcome)
-            VALUES (?, ?, ?, ?, ?);
-            """,
-            (doc["id"], doc["type"], doc["title"], doc["content"], doc["outcome"]),
-        )
-        for sid in doc.get("service_ids", []):
-            conn.execute(
-                """
-                INSERT OR IGNORE INTO kb_document_services (kb_document_id, service_id)
-                VALUES (?, ?);
-                """,
-                (doc["id"], sid),
-            )
+    # Invented prices and case studies must not find their way into a real company's bids.
+    is_production = os.environ.get("APP_ENV", os.environ.get("ENV", "")).strip().lower() == "production"
+    choice = os.environ.get("LOAD_SAMPLE_DATA", "").strip()
+    if choice == "0" or (is_production and choice != "1"):
+        conn.execute("UPDATE settings SET trial_mode = 0 WHERE id = 1;")
+        return
+    seed_sample_prices(conn)
+    seed_sample_documents(conn)
 

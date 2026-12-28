@@ -36,13 +36,16 @@ SESSION_TTL_SECONDS = 60 * 60 * 24 * 7  # 7 days
 DEVICE_COOKIE_NAME = "rfp_device"
 DEVICE_TTL_SECONDS = 60 * 60 * 24 * 180  # 180 days
 _MAX_DEVICES_PER_USER = 20
+PASSWORD_RESET_TTL_SECONDS = 60 * 60 * 24  # 1 day
 SUPPORTED_AUTH_MODES = ("disabled", "local", "clerk", "auth0", "okta")
 VALID_ROLES = ("admin", "brand_lead", "editor", "viewer")
 
 # Login brute-force throttle (per 5 minutes):
 #   - (ip, email): 8 failed attempts
 #   - ip across all emails (password-spray guard): 20 failed attempts
-#   - email across all IPs (distributed brute-force guard): 10 failed attempts
+#   - email across all IPs (distributed brute-force guard): after 10 failed attempts every connection gets
+#     only 2, so whoever is guessing is stopped but the owner can still sign in from somewhere new;
+#     after 60 nobody new gets in. An administrator's reset link works even then.
 #   - a browser that person has signed in from before: 8 failed attempts, counted on its own, so
 #     somebody else's guesses can't lock them out
 # "ip" is one connection: an IPv6 connection owns a whole /64 of addresses, and a site often a /48.
@@ -50,7 +53,9 @@ _LOGIN_WINDOW_SECONDS = 300.0
 _LOGIN_MAX_ATTEMPTS = 8
 _LOGIN_IP_MAX_ATTEMPTS = 20
 _LOGIN_IPV6_SITE_MAX_ATTEMPTS = 100
-_LOGIN_EMAIL_MAX_ATTEMPTS = 10
+_LOGIN_EMAIL_BUSY_ATTEMPTS = 10
+_LOGIN_MAX_ATTEMPTS_WHEN_BUSY = 2
+_LOGIN_EMAIL_MAX_ATTEMPTS = 60
 
 # JWKS cache: {jwks_url: (fetched_at_epoch, keys_list)}
 _jwks_cache: Dict[str, Tuple[float, List[Dict[str, Any]]]] = {}
@@ -214,6 +219,39 @@ def lookup_session(conn: sqlite3.Connection, raw_token: str) -> Optional[Princip
 
 
 # ---------------------------------------------------------------------------
+# Passwords
+# ---------------------------------------------------------------------------
+
+def set_password(conn: sqlite3.Connection, user_id: int, password_hash: str) -> None:
+    """Store a new password and sign the user out everywhere. The caller commits."""
+    conn.execute("UPDATE users SET password_hash = ? WHERE id = ?;", (password_hash, user_id))
+    for table in ("sessions", "known_devices", "password_resets"):
+        conn.execute(f"DELETE FROM {table} WHERE user_id = ?;", (user_id,))
+
+
+def create_password_reset(conn: sqlite3.Connection, user_id: int) -> str:
+    """Return a one-time token for choosing a new password. It replaces any earlier one for this user."""
+    raw_token = secrets.token_urlsafe(32)
+    conn.execute(
+        "INSERT OR REPLACE INTO password_resets (token_hash, user_id, expires_at) VALUES (?, ?, ?);",
+        (_hash_token(raw_token), user_id, time.time() + PASSWORD_RESET_TTL_SECONDS),
+    )
+    conn.commit()
+    return raw_token
+
+
+def find_password_reset(conn: sqlite3.Connection, raw_token: str) -> Optional[sqlite3.Row]:
+    """The user a reset token belongs to, or None when it is wrong, used or expired."""
+    return conn.execute(
+        """
+        SELECT u.id, u.email, u.full_name, u.role FROM password_resets r JOIN users u ON u.id = r.user_id
+        WHERE r.token_hash = ? AND r.expires_at > ?;
+        """,
+        (_hash_token(raw_token), time.time()),
+    ).fetchone()
+
+
+# ---------------------------------------------------------------------------
 # Login Rate Limiter
 # ---------------------------------------------------------------------------
 
@@ -236,15 +274,19 @@ def _address_groups(ip: str) -> List[Tuple[str, int]]:
 
 
 def _login_buckets(ip: str, email: str, device_hash: str = "") -> List[Tuple[str, int]]:
-    """The limits an attempt counts towards. The first one belongs to this visitor and this email alone."""
+    """The limits an attempt counts towards. Keys in _own_keys belong to this visitor and this email alone."""
     if device_hash:
         return [(f"login_device:{device_hash}:{email}", _LOGIN_MAX_ATTEMPTS)]
     groups = _address_groups(ip)
-    buckets = [(f"login:{groups[0][0]}:{email}", _LOGIN_MAX_ATTEMPTS)]
+    buckets = [(f"login:{network}:{email}", _LOGIN_MAX_ATTEMPTS) for network, _ in groups]
     buckets += [(f"login_ip:{network}", limit) for network, limit in groups]
     if email:
         buckets.append((f"login_email:{email}", _LOGIN_EMAIL_MAX_ATTEMPTS))
     return buckets
+
+
+def _own_keys(buckets: List[Tuple[str, int]]) -> List[str]:
+    return [key for key, _ in buckets if key.startswith(("login:", "login_device:"))]
 
 
 def _known_device(conn: sqlite3.Connection, raw_token: str, email: str) -> str:
@@ -299,14 +341,19 @@ def reserve_login_attempt(ip: str, email: str, conn: sqlite3.Connection, device_
     conn.execute("BEGIN IMMEDIATE;")
     try:
         buckets = _login_buckets(ip, email, _known_device(conn, device_token, email))
-        for key, max_attempts in buckets:
-            cnt = conn.execute(
+        used = {
+            key: conn.execute(
                 "SELECT COUNT(*) FROM rate_limit_events WHERE bucket = ? AND created_at > ?;",
                 (key, now - _LOGIN_WINDOW_SECONDS),
             ).fetchone()[0]
-            if int(cnt) >= max_attempts:
-                conn.rollback()
-                return None
+            for key, _ in buckets
+        }
+        busy = used.get(f"login_email:{email}", 0) >= _LOGIN_EMAIL_BUSY_ATTEMPTS
+        if any(used[key] >= limit for key, limit in buckets) or (
+            busy and any(used[key] >= _LOGIN_MAX_ATTEMPTS_WHEN_BUSY for key in _own_keys(buckets))
+        ):
+            conn.rollback()
+            return None
         reserved = [
             conn.execute("INSERT INTO rate_limit_events (bucket, created_at) VALUES (?, ?);", (key, now)).lastrowid
             for key, _ in buckets
@@ -327,9 +374,9 @@ def release_login_attempt(
     Other failures still count towards the per-IP and per-email limits, so attackers cannot reset those
     with a burner login.
     """
-    own_bucket = _login_buckets(ip, email, _known_device(conn, device_token, email))[0][0]
+    own = _own_keys(_login_buckets(ip, email, _known_device(conn, device_token, email)))
     conn.executemany("DELETE FROM rate_limit_events WHERE id = ?;", [(i,) for i in reserved])
-    conn.execute("DELETE FROM rate_limit_events WHERE bucket = ?;", (own_bucket,))
+    conn.executemany("DELETE FROM rate_limit_events WHERE bucket = ?;", [(key,) for key in own])
     conn.commit()
 
 

@@ -102,7 +102,8 @@ export default function Modal({
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-overlay/60 backdrop-blur-sm"
+      // !m-0: a parent's space-y-* margin would push the backdrop down and leave a strip uncovered.
+      className="fixed inset-0 !m-0 z-50 flex items-center justify-center p-4 bg-overlay/60 backdrop-blur-sm"
       onMouseDown={(e) => {
         if (closeOnScrim && e.target === e.currentTarget) onClose?.();
       }}

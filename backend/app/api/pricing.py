@@ -25,14 +25,10 @@ def seed_price_items(
     Lets an empty workspace demonstrate deterministic pricing injection without
     the frontend holding its own copy of the seed data.
     """
-    from app.models import SEED_PRICE_ITEMS
+    from app.models import seed_sample_prices
 
     before = conn.execute("SELECT COUNT(*) FROM price_items;").fetchone()[0]
-    for item in SEED_PRICE_ITEMS:
-        conn.execute(
-            "INSERT OR IGNORE INTO price_items (id, service_id, description, unit, amount) VALUES (?, ?, ?, ?, ?);",
-            item,
-        )
+    seed_sample_prices(conn)
     conn.commit()
     after = conn.execute("SELECT COUNT(*) FROM price_items;").fetchone()[0]
     if after - before > 0:

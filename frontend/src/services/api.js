@@ -125,6 +125,10 @@ export const api = {
     body: payload,
   }),
   deleteUser: (id) => request(`/auth/users/${id}`, { method: 'DELETE' }),
+  changePassword: (payload) => request('/auth/password', { method: 'POST', body: payload }),
+  createPasswordResetLink: (userId) => request(`/auth/users/${userId}/password-reset`, { method: 'POST' }),
+  checkPasswordReset: (token) => request('/auth/password-reset/check', { method: 'POST', body: { token } }),
+  resetPassword: (payload) => request('/auth/password-reset', { method: 'POST', body: payload }),
   getAuditLog: (limit = 100) => request(`/auth/audit-log?limit=${limit}`),
 
   // --- Services Management (F04) ---
@@ -353,5 +357,6 @@ export const api = {
     method: 'DELETE',
   }),
   seedPriceItems: () => request('/pricing/seed', { method: 'POST' }),
+  removeSampleData: () => request('/settings/sample-data', { method: 'DELETE' }),
 };
 

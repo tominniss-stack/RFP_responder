@@ -768,16 +768,17 @@ class TestAutomatedWCAGAAAContrastAudit(unittest.TestCase):
         self.assertIn("prefers-reduced-motion: reduce", index_css)
 
     def test_inter_font_configuration(self):
-        """Verify Inter font is configured across index.html, index.css, and tailwind.config.js."""
-        index_html = (PROJECT_ROOT / "frontend" / "index.html").read_text(encoding="utf-8")
-        self.assertIn("family=Inter:wght@400;500;600;700", index_html)
-
-        index_css = (PROJECT_ROOT / "frontend" / "src" / "index.css").read_text(encoding="utf-8")
-        self.assertIn("family=Inter", index_css)
-        self.assertIn("font-sans", index_css)
-
-        tailwind_cfg = (PROJECT_ROOT / "frontend" / "tailwind.config.js").read_text(encoding="utf-8")
-        self.assertIn("'Inter'", tailwind_cfg)
+        """Every font comes from the app itself, so opening it tells no other company who is using it."""
+        frontend = PROJECT_ROOT / "frontend"
+        main_jsx = (frontend / "src" / "main.jsx").read_text(encoding="utf-8")
+        for font in ("inter", "ibm-plex-sans", "newsreader"):
+            self.assertIn(f"import '@fontsource-variable/{font}", main_jsx)
+        for file in ("src/index.css", "src/utils/branding.js", "tailwind.config.js"):
+            self.assertIn("Inter Variable", (frontend / file).read_text(encoding="utf-8"), file)
+        for file in ("index.html", "src/index.css", "vercel.json", "netlify.toml", "nginx.conf"):
+            text = (frontend / file).read_text(encoding="utf-8")
+            self.assertNotIn("fonts.googleapis.com", text, file)
+            self.assertNotIn("fonts.gstatic.com", text, file)
 
 
 if __name__ == "__main__":

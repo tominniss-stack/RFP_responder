@@ -118,7 +118,12 @@ Supabase provides Postgres, `pgvector`, Storage, and Auth — not a persistent P
 - **SSO instead:** use Clerk / Auth0 / Okta with matching `*_ISSUER` / `*_DOMAIN` and `*_AUDIENCE`. With Clerk, set `CLERK_ORG_ID` to your organisation: only its members can sign in, and Clerk's `org:admin` / `org:member` roles are ignored without it (users must have that organisation active in their session).
 - **SSO roles:** each account needs a role of `admin`, `brand_lead`, `editor` or `viewer` in its token (`role`, `groups` or `https://rfp-assistant/role`). Accounts without one are refused, except members of `CLERK_ORG_ID`, who become viewers. Viewers can read every bid (including its budget notes) and approve proposals, so set `SSO_DEFAULT_ROLE=viewer` only if that is fine for everyone your provider signs in.
 - **Approvals:** nobody can approve a bid they created or edited, and an approval is refused if the bid changed after the reviewer opened it. If one person does everything, set `ALLOW_SELF_APPROVAL=1`.
-- **Sign-in limits (`AUTH_MODE=local`):** ten wrong passwords for one email address block sign-ins to it for five minutes, wherever they came from. A browser that person has signed in from before (in the last 180 days) keeps its own count, so nobody else can lock them out of it.
+- **Sign-in limits (`AUTH_MODE=local`):** eight wrong passwords for one email address from one connection block that connection for five minutes. Once an account has had ten from anywhere, each connection gets only two, so guessing slows down but its owner can still sign in from somewhere new. At sixty, only browsers that person has signed in from before (in the last 180 days) get in; those keep their own count, so nobody else can lock them out.
+- **Forgotten passwords (`AUTH_MODE=local`):** an administrator opens Settings → Security and creates a one-time link for that person. It lasts 24 hours and works even while sign-ins are blocked. Everyone can change their own password under Settings → Account. If no administrator can sign in, create a link on the server:
+  ```bash
+  docker compose -f docker-compose.prod.yml exec app python -m app.reset_password admin@yourcompany.com
+  ```
+- **Sample data:** a production install starts without sample prices and case studies. Load or remove them under Settings → Branding, or set `LOAD_SAMPLE_DATA=1` before the first start.
 - **Sign-in limit behind a proxy:** 20 wrong passwords from one address block sign-ins from it for five minutes. If the app sees every visitor as the same address, one person can lock everyone out, so tell it where to find the real one:
 
   | In front of the app | Setting |

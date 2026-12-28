@@ -271,10 +271,13 @@ class AuthStatusResponse(BaseModel):
     user: Optional[Dict[str, Any]] = None
 
 
+NewPassword = Annotated[str, Field(min_length=8, max_length=200)]
+
+
 class AuthBootstrapRequest(BaseModel):
     email: str = Field(..., min_length=3, max_length=200)
     full_name: str = Field(default="", max_length=120)
-    password: str = Field(..., min_length=8, max_length=200)
+    password: NewPassword
     bootstrap_token: str = Field(default="", max_length=200)
 
 
@@ -287,7 +290,26 @@ class UserCreateRequest(BaseModel):
     email: str = Field(..., min_length=3, max_length=200)
     full_name: str = Field(default="", max_length=120)
     role: Literal["admin", "brand_lead", "editor", "viewer"] = "editor"
-    password: Optional[str] = Field(default=None, min_length=8, max_length=200)
+    password: Optional[NewPassword] = None
+
+
+class PasswordChangeRequest(BaseModel):
+    current_password: str = Field(..., min_length=1, max_length=200)
+    new_password: NewPassword
+
+
+class PasswordResetCheck(BaseModel):
+    token: str = Field(..., min_length=20, max_length=200)
+
+
+class PasswordResetRequest(PasswordResetCheck):
+    password: NewPassword
+
+
+class PasswordResetLink(BaseModel):
+    email: str
+    token: str
+    expires_at: float
 
 
 class UserResponse(BaseModel):
@@ -557,6 +579,10 @@ class SectionResponse(SectionBase):
 # ---------------------------------------------------------------------------
 # Note & Open Question Schemas (F17, F20)
 # ---------------------------------------------------------------------------
+
+class SectionOrder(BaseModel):
+    section_ids: List[int] = Field(default_factory=list, max_length=1000)
+
 
 class NoteCreate(BaseModel):
     raw_content: str = Field(..., min_length=1, description="Note raw text content")

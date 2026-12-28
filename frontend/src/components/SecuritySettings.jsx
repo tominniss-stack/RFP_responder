@@ -1,9 +1,11 @@
 import React, { useState, useEffect, useCallback } from 'react';
-import { Shield, UserPlus, Trash2, RefreshCw } from 'lucide-react';
+import { Shield, UserPlus, Trash2, RefreshCw, KeyRound, Copy } from 'lucide-react';
 import { api } from '../services/api';
 import { useToast } from './Toast';
 import { useConfirm } from './ConfirmDialog';
 import ScrollRegion from './ScrollRegion';
+import Modal from './Modal';
+import { copyText } from '../utils/ui';
 
 const PROVIDER_SETUP_GUIDE = [
   {
@@ -46,6 +48,7 @@ export default function SecuritySettings({ authStatus }) {
   const [newRole, setNewRole] = useState('editor');
   const [newPassword, setNewPassword] = useState('');
   const [creating, setCreating] = useState(false);
+  const [resetLink, setResetLink] = useState(null);
 
   const loadData = useCallback(async () => {
     setLoading(true);
@@ -107,6 +110,20 @@ export default function SecuritySettings({ authStatus }) {
     } catch (err) {
       toast.error(err.message || 'Could not remove user.');
     }
+  }
+
+  async function handleResetPassword(userId) {
+    try {
+      const { email, token } = await api.createPasswordResetLink(userId);
+      setResetLink({ email, url: `${window.location.origin}${window.location.pathname}#/reset/${token}` });
+    } catch (err) {
+      toast.error(err.message || 'Could not create a reset link.');
+    }
+  }
+
+  async function handleCopyLink() {
+    if (await copyText(resetLink.url)) toast.success('Link copied.');
+    else toast.error('Could not copy. Select the link and copy it yourself.');
   }
 
   const activeMode = authStatus?.auth_mode || 'disabled';
@@ -224,6 +241,17 @@ export default function SecuritySettings({ authStatus }) {
                 </div>
                 <div className="flex items-center gap-4 flex-shrink-0">
                   <span className="text-xs font-mono text-ink-muted capitalize">{u.role}</span>
+                  {activeMode === 'local' && u.id !== authStatus?.user?.id && (
+                    <button
+                      type="button"
+                      onClick={() => handleResetPassword(u.id)}
+                      className="btn-icon"
+                      aria-label={`Reset password for ${u.email}`}
+                      title="Reset password"
+                    >
+                      <KeyRound className="w-4 h-4" aria-hidden="true" />
+                    </button>
+                  )}
                   <button
                     type="button"
                     onClick={() => handleDeleteUser(u.id, u.email)}
@@ -238,6 +266,29 @@ export default function SecuritySettings({ authStatus }) {
           </ul>
         )}
       </section>
+
+      <Modal
+        open={Boolean(resetLink)}
+        onClose={() => setResetLink(null)}
+        title="Password reset link"
+        description={`Send this link privately to ${resetLink?.email}.`}
+        footer={
+          <>
+            <button type="button" onClick={() => setResetLink(null)} className="btn-secondary">Done</button>
+            <button type="button" onClick={handleCopyLink} className="btn-primary">
+              <Copy className="w-4 h-4" aria-hidden="true" />
+              <span>Copy link</span>
+            </button>
+          </>
+        }
+      >
+        <label htmlFor="reset-link" className="field-label">Link</label>
+        <input id="reset-link" type="text" readOnly value={resetLink?.url || ''} onFocus={(e) => e.target.select()} className="input-field font-mono text-xs" />
+        <p className="help-text mt-3">
+          Anyone who has it can choose a new password for this account. It works once, within 24 hours, and is not shown again.
+          Their current password keeps working until then.
+        </p>
+      </Modal>
 
       {/* CRM Integrations Status (Read-Only) */}
       {crmProviders.length > 0 && (

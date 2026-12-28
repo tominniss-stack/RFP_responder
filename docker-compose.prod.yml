@@ -9,6 +9,9 @@ services:
       context: .
       dockerfile: Dockerfile
     restart: unless-stopped
+    # The app runs as an ordinary user and needs no special rights
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
     env_file:
       - .env
     environment:

@@ -355,7 +355,7 @@ class TestDeploymentsFailClosed(_AppTest):
         self.addCleanup(os.environ.pop, "TRUST_PROXY", None)
         _, device = self._attempt("admin@ex.com", PASSWORD, "198.51.100.1")
         self.assertTrue(device)
-        self.assertEqual([self._attempt("admin@ex.com", "wrong", f"203.0.113.{i}")[0] for i in range(11)][-1], 429)
+        self.assertEqual([self._attempt("admin@ex.com", "wrong", f"203.0.113.{i % 30}")[0] for i in range(61)], [401] * 60 + [429])
         self.assertEqual(self._attempt("admin@ex.com", PASSWORD, "198.51.100.1")[0], 429)  # an unknown browser still waits
         self.assertEqual(self._attempt("admin@ex.com", PASSWORD, "198.51.100.1", "made-up")[0], 429)
         status, renewed = self._attempt("admin@ex.com", PASSWORD, "198.51.100.1", device)
@@ -365,8 +365,21 @@ class TestDeploymentsFailClosed(_AppTest):
 
         # It is not a way round the limits: it has its own, and only works for the person it was given to.
         self.assertEqual([self._attempt("admin@ex.com", "wrong", f"203.0.113.{i}", renewed)[0] for i in range(9)], [401] * 8 + [429])
-        # For anyone else, the ordinary limit of ten applies.
-        self.assertEqual([self._attempt("editor@ex.com", "wrong", f"203.0.113.{i}", renewed)[0] for i in range(11)], [401] * 10 + [429])
+        # For anyone else, the ordinary limits apply.
+        self.assertEqual([self._attempt("editor@ex.com", "wrong", "192.0.2.1", renewed)[0] for i in range(9)], [401] * 8 + [429])
+
+    def test_guessing_does_not_lock_the_owner_out_of_a_new_device(self):
+        self.use_logins("editor")
+        os.environ["TRUST_PROXY"] = "1"
+        self.addCleanup(os.environ.pop, "TRUST_PROXY", None)
+        self.assertEqual([self._attempt("editor@ex.com", "wrong", "203.0.113.1")[0] for _ in range(9)], [401] * 8 + [429])
+        self.assertEqual([self._attempt("editor@ex.com", "wrong", "203.0.113.2")[0] for _ in range(3)], [401] * 2 + [429])
+        # The account is now being guessed at, so a new connection gets two tries: enough for one typing mistake.
+        self.assertEqual([self._attempt("editor@ex.com", "wrong", "203.0.113.3")[0] for _ in range(3)], [401] * 2 + [429])
+        self.assertEqual(self._attempt("editor@ex.com", "typo", "198.51.100.1")[0], 401)
+        self.assertEqual(self._attempt("editor@ex.com", PASSWORD, "198.51.100.1")[0], 200)
+        # One IPv6 site can't collect two tries for each of its many networks.
+        self.assertEqual([self._attempt("editor@ex.com", "wrong", f"2001:db8:1:{i}::1")[0] for i in range(3)], [401] * 2 + [429])
 
     def test_a_shared_browser_stays_known_to_everyone_who_uses_it(self):
         self.use_logins("editor")

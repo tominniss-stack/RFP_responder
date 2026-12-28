@@ -199,6 +199,10 @@ success/-soft · warning/-soft · danger/-soft · info/-soft
 | POST | `/api/rfps/{id}/export` | `{export_mode?: 'mock' \| 'live'}` |
 | GET / POST | `/api/kb` | `?q=` performs a biased search; `?outcome=` filter |
 | POST | `/api/kb/seed` | reload fictional seed documents |
+| DELETE | `/api/settings/sample-data` | remove unedited sample prices and documents |
+| POST | `/api/auth/password` | change your own password |
+| POST | `/api/auth/users/{id}/password-reset` | admin: one-time link token, 24 hours |
+| POST | `/api/auth/password-reset/check`, `/api/auth/password-reset` | use a link |
 | GET / PUT / DELETE | `/api/kb/{id}` | |
 | GET / POST | `/api/pricing` | `?service_id=` |
 | POST | `/api/pricing/seed` | |
@@ -213,6 +217,7 @@ Interactive docs at `/docs` (Swagger) and `/redoc` when the backend is running.
 | `PORT` / `HOST` / `RELOAD` | `4010` / `127.0.0.1` / off | uvicorn |
 | `ALLOWED_HOSTS` | empty | extra hostnames accepted while `AUTH_MODE=disabled`, comma-separated (localhost and IP addresses always work) |
 | `DATABASE_PATH` | `backend/data/rfp_assistant.db` | SQLite file |
+| `LOAD_SAMPLE_DATA` | on, except in production | `1` / `0`: load sample prices and documents on the first start |
 | `MOCK_LLM` / `TEST_MODE` | unset | `1` forces the mock engine |
 | `CORS_ORIGINS` | empty | extra allowed origins, comma-separated |
 | `VITE_PORT` / `VITE_BACKEND_PORT` | `3010` / `4010` | Vite dev server port and `/api` proxy target |

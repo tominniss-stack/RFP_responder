@@ -3,6 +3,7 @@
 import hmac
 import os
 import sqlite3
+import time
 from typing import List
 
 from fastapi import APIRouter, Depends, HTTPException, Request, Response, status
@@ -13,17 +14,24 @@ from app.schemas import (
     AuthBootstrapRequest,
     AuthLoginRequest,
     AuthStatusResponse,
+    PasswordChangeRequest,
+    PasswordResetCheck,
+    PasswordResetLink,
+    PasswordResetRequest,
     UserCreateRequest,
     UserResponse,
 )
 from app.services.auth import (
     DEVICE_COOKIE_NAME,
     DEVICE_TTL_SECONDS,
+    PASSWORD_RESET_TTL_SECONDS,
     SESSION_COOKIE_NAME,
     SESSION_TTL_SECONDS,
     Principal,
+    create_password_reset,
     create_session,
     delete_session,
+    find_password_reset,
     get_auth_mode,
     get_current_principal,
     get_provider_label,
@@ -36,6 +44,7 @@ from app.services.auth import (
     remember_device,
     require_roles,
     reserve_login_attempt,
+    set_password,
     verify_password,
 )
 from app.services.crypto import encryption_enabled
@@ -282,6 +291,96 @@ def logout(
     if principal:
         record_audit_event(conn, principal, "auth.logout", "user", str(principal.user_id or ""), "Signed out")
     return {"success": True}
+
+
+def _require_local_mode() -> None:
+    if get_auth_mode() != "local":
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Passwords are managed by your sign-in provider, not by this app.",
+        )
+
+
+@router.post("/password")
+def change_password(
+    payload: PasswordChangeRequest,
+    request: Request,
+    response: Response,
+    principal: Principal = Depends(get_current_principal),
+    conn: sqlite3.Connection = Depends(get_db),
+):
+    """Change your own password. Every other session of yours is signed out."""
+    _require_local_mode()
+    ip, email, device = _client_ip(request), principal.email.lower(), request.cookies.get(DEVICE_COOKIE_NAME, "")
+    # Counted like a sign-in, so an unattended browser can't be used to guess the password.
+    reserved = reserve_login_attempt(ip, email, conn, device)
+    if reserved is None:
+        raise HTTPException(
+            status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+            detail="Too many wrong passwords. Please wait a few minutes and try again.",
+        )
+    row = conn.execute("SELECT password_hash FROM users WHERE id = ?;", (principal.user_id,)).fetchone()
+    if not row or not verify_password(payload.current_password, row["password_hash"] or ""):
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Your current password is not correct.")
+    release_login_attempt(ip, email, reserved, conn, device)
+    set_password(conn, principal.user_id, hash_password(payload.new_password))
+    _sign_in(request, response, conn, principal.user_id)
+    record_audit_event(conn, principal, "auth.password_change", "user", str(principal.user_id), "Changed own password")
+    return {"success": True}
+
+
+@router.post("/users/{user_id}/password-reset", response_model=PasswordResetLink, status_code=status.HTTP_201_CREATED)
+def create_reset_link(
+    user_id: int,
+    principal: Principal = Depends(require_roles("admin")),
+    conn: sqlite3.Connection = Depends(get_db),
+):
+    """Create a one-time token an administrator can pass on, so the user can choose a new password."""
+    _require_local_mode()
+    target = conn.execute("SELECT id, email FROM users WHERE id = ?;", (user_id,)).fetchone()
+    if not target:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="User not found.")
+    token = create_password_reset(conn, user_id)
+    record_audit_event(conn, principal, "auth.password_reset_link", "user", str(user_id), f"Created a password link for {target['email']}")
+    return {"email": target["email"], "token": token, "expires_at": time.time() + PASSWORD_RESET_TTL_SECONDS}
+
+
+def _user_for_reset(conn: sqlite3.Connection, token: str) -> sqlite3.Row:
+    _require_local_mode()
+    user = find_password_reset(conn, token)
+    if not user:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="This link has expired or was already used. Ask an administrator for a new one.",
+        )
+    return user
+
+
+@router.post("/password-reset/check")
+def check_reset_link(payload: PasswordResetCheck, conn: sqlite3.Connection = Depends(get_db)):
+    """Say whose password a link is for, before they type a new one."""
+    return {"email": _user_for_reset(conn, payload.token)["email"]}
+
+
+@router.post("/password-reset")
+def reset_password(
+    payload: PasswordResetRequest,
+    request: Request,
+    response: Response,
+    conn: sqlite3.Connection = Depends(get_db),
+):
+    """Choose a new password with a one-time link, and sign in. Earlier sessions are signed out."""
+    _user_for_reset(conn, payload.token)
+    pw_hash = hash_password(payload.password)
+    conn.commit()
+    conn.execute("BEGIN IMMEDIATE;")
+    user = _user_for_reset(conn, payload.token)  # looked up again under the lock, so a link works only once
+    set_password(conn, user["id"], pw_hash)
+    conn.commit()
+    _sign_in(request, response, conn, user["id"])
+    principal = Principal(user_id=user["id"], email=user["email"], full_name=user["full_name"] or "", role=user["role"], provider="local")
+    record_audit_event(conn, principal, "auth.password_reset", "user", str(user["id"]), "Chose a new password with a one-time link")
+    return {"user": principal.to_dict()}
 
 
 @router.get("/users", response_model=List[UserResponse])

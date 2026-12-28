@@ -2,6 +2,7 @@ import React, { useState, useEffect, useCallback, useRef } from 'react';
 import Navbar from './components/Navbar';
 import MockExportBanner from './components/MockExportBanner';
 import AuthGate from './components/AuthGate';
+import PasswordReset from './components/PasswordReset';
 import ErrorBoundary from './components/ErrorBoundary';
 import { ToastProvider } from './components/Toast';
 import { ConfirmProvider, useConfirm } from './components/ConfirmDialog';
@@ -28,6 +29,8 @@ const PAGE_TITLES = {
   services: 'Services',
   pricing: 'Rate card',
   security: 'Security settings',
+  account: 'Your account',
+  reset: 'Choose a new password',
 };
 
 function parseHash(hash) {
@@ -42,7 +45,11 @@ function parseHash(hash) {
   if (rfpMatch) {
     return { route: 'rfp-detail', params: { id: rfpMatch[1] } };
   }
-  if (['kb', 'pricing', 'services', 'settings', 'setup', 'voice', 'template', 'security'].includes(clean)) {
+  const resetMatch = clean.match(/^reset\/([\w-]+)$/);
+  if (resetMatch) {
+    return { route: 'reset', params: { token: resetMatch[1] } };
+  }
+  if (['kb', 'pricing', 'services', 'settings', 'setup', 'voice', 'template', 'security', 'account'].includes(clean)) {
     return { route: clean, params: {} };
   }
   return { route: 'tracker', params: {} };
@@ -153,7 +160,7 @@ function Workspace() {
     expiredStatus || (authStatus && authStatus.auth_mode !== 'disabled' && !authStatus.authenticated ? authStatus : null);
 
   useEffect(() => {
-    const page = signInStatus ? 'Sign in' : (currentView.route === 'rfp-detail' && bidTitle) || PAGE_TITLES[currentView.route];
+    const page = signInStatus && currentView.route !== 'reset' ? 'Sign in' : (currentView.route === 'rfp-detail' && bidTitle) || PAGE_TITLES[currentView.route];
     document.title = `${page} — ${(branding.agency_name || DEFAULT_AGENCY_NAME).trim()}`;
   }, [signInStatus, currentView, bidTitle, branding.agency_name]);
 
@@ -263,7 +270,7 @@ function Workspace() {
   const activeNavTab =
     currentView.route === 'rfp-detail'
       ? 'tracker'
-      : ['services', 'pricing', 'setup', 'voice', 'template', 'security'].includes(currentView.route)
+      : ['services', 'pricing', 'setup', 'voice', 'template', 'security', 'account'].includes(currentView.route)
         ? 'settings'
         : currentView.route;
 
@@ -273,6 +280,16 @@ function Workspace() {
         <p role="status">Loading…</p>
       </main>
     );
+  }
+
+  if (currentView.route === 'reset') {
+    // Replace the address, so the used link does not stay in the browser's history.
+    const leave = () => {
+      window.history.replaceState(null, '', '#/');
+      showHash('#/');
+      loadAppContext();
+    };
+    return <PasswordReset token={currentView.params.token} branding={branding} isDark={isDark} onDone={leave} onCancel={leave} />;
   }
 
   const signIn = signInStatus && (
@@ -353,6 +370,7 @@ function Workspace() {
               {currentView.route === 'voice' && <Settings onSettingsUpdated={handleSettingsUpdated} initialTab="voice" isDark={isDark} authStatus={authStatus} />}
               {currentView.route === 'template' && <Settings onSettingsUpdated={handleSettingsUpdated} initialTab="template" isDark={isDark} authStatus={authStatus} />}
               {currentView.route === 'security' && <Settings onSettingsUpdated={handleSettingsUpdated} initialTab="security" isDark={isDark} authStatus={authStatus} />}
+              {currentView.route === 'account' && <Settings onSettingsUpdated={handleSettingsUpdated} initialTab="account" isDark={isDark} authStatus={authStatus} />}
               {currentView.route === 'services' && <Settings onSettingsUpdated={handleSettingsUpdated} initialTab="services" isDark={isDark} authStatus={authStatus} />}
               {currentView.route === 'pricing' && <Settings onSettingsUpdated={handleSettingsUpdated} initialTab="pricing" isDark={isDark} authStatus={authStatus} />}
               {currentView.route === 'kb' && <KnowledgeBase authStatus={authStatus} />}

@@ -28,6 +28,7 @@ from app.schemas import (
     RFPUploadResponse,
     SectionCreate,
     SectionResponse,
+    SectionOrder,
     SectionUpdate,
     ClassificationResult,
     NoteCreate,
@@ -220,7 +221,7 @@ async def upload_rfp(
             detail=f"{problem['loc'][0]}: {problem['msg'].removeprefix('Value error, ')}",
         )
 
-    filename = filename or fields.get("filename") or "uploaded_document.docx"
+    filename = str(filename or fields.get("filename") or "uploaded_document.docx")
     raw_fb = fields.get("file_bytes")
     if (
         filename.endswith(".empty")
@@ -908,7 +909,7 @@ def classify_rfp(
 @router.put("/rfps/{id}/sections/reorder", status_code=status.HTTP_200_OK)
 def reorder_sections(
     id: int,
-    payload: Dict[str, Any],
+    payload: SectionOrder,
     conn: sqlite3.Connection = Depends(get_db),
     principal: Principal = Depends(get_current_principal),
 ):
@@ -917,7 +918,7 @@ def reorder_sections(
     if not cur.fetchone():
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="RFP not found")
 
-    section_ids = payload.get("section_ids", [])
+    section_ids = payload.section_ids
     for idx, sec_id in enumerate(section_ids):
         conn.execute(
             "UPDATE rfp_sections SET sort_order = ? WHERE id = ? AND rfp_id = ?;",
@@ -1112,7 +1113,7 @@ def delete_section(
 @router.post("/rfps/{id}/notes", response_model=NoteResponse, status_code=status.HTTP_201_CREATED)
 def create_rfp_note(
     id: int,
-    payload: Union[NoteCreate, Dict[str, Any]],
+    payload: NoteCreate,
     conn: sqlite3.Connection = Depends(get_db),
     principal: Principal = Depends(get_current_principal),
 ):
@@ -1121,17 +1122,8 @@ def create_rfp_note(
     if not cur.fetchone():
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="RFP not found")
 
-    if isinstance(payload, NoteCreate):
-        raw_content = payload.raw_content
-        section_id = payload.section_id
-    else:
-        raw_content = payload.get("raw_content", "")
-        if not isinstance(raw_content, str) or not raw_content.strip():
-            raise HTTPException(
-                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
-                detail="Note content cannot be empty or whitespace-only",
-            )
-        section_id = payload.get("section_id")
+    raw_content = payload.raw_content
+    section_id = payload.section_id
 
     if section_id is not None:
         cur_sec = conn.execute(

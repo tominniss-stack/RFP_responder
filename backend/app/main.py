@@ -2,13 +2,17 @@
 
 import ipaddress
 import logging
+import mimetypes
 import os
+import sqlite3
 from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Optional
 from urllib.parse import urlparse, urlsplit
 
 logger = logging.getLogger(__name__)
+
+mimetypes.add_type("font/woff2", ".woff2")  # missing from the slim container image
 
 from fastapi import Depends, FastAPI, HTTPException, Request, status
 from fastapi.exceptions import RequestValidationError
@@ -75,6 +79,18 @@ async def validation_error_handler(request: Request, exc: RequestValidationError
     """Say what was wrong without repeating it: the value may be a password, or a number JSON can't carry."""
     problems = [{key: err[key] for key in ("type", "loc", "msg")} for err in exc.errors()]
     return JSONResponse(status_code=422, content={"detail": problems})
+
+
+@app.exception_handler(sqlite3.IntegrityError)
+@app.exception_handler(OverflowError)
+@app.exception_handler(UnicodeEncodeError)
+async def unusable_value_handler(request: Request, exc: Exception):
+    """A value the database can't hold is the sender's mistake, not a server failure."""
+    logger.warning("%s %s refused: %s", request.method, request.scope["path"], exc)
+    return JSONResponse(
+        status_code=422,
+        content={"detail": "A value is not allowed here, or refers to something that no longer exists."},
+    )
 
 
 def _allowed_origins() -> list:
@@ -240,8 +256,8 @@ async def security_headers_and_csrf_middleware(request: Request, call_next):
     else:
         csp = (
             "default-src 'self'; img-src 'self' data: blob:; "
-            "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; "
-            "script-src 'self'; font-src 'self' data: https://fonts.gstatic.com; "
+            "style-src 'self' 'unsafe-inline'; "
+            "script-src 'self'; font-src 'self' data:; "
             "connect-src 'self'; frame-ancestors 'none'; base-uri 'self'"
         )
     response.headers.setdefault("Content-Security-Policy", csp)
@@ -328,13 +344,13 @@ if _STATIC_DIR is not None:
         if clean == "api" or any(clean == p.rstrip("/") or clean.startswith(p) for p in _RESERVED_PREFIXES):
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Not found")
         # Never expose dotfiles or traverse outside _STATIC_DIR
-        if clean and not any(part.startswith(".") for part in Path(clean).parts):
+        if clean and "\0" not in clean and not any(part.startswith(".") for part in Path(clean).parts):
             candidate = (_STATIC_DIR / clean).resolve()
             try:
                 within = candidate.is_relative_to(_STATIC_DIR)
             except AttributeError:  # pragma: no cover - Python <3.9 guard
                 within = str(candidate).startswith(str(_STATIC_DIR) + os.sep)
-            if within and candidate.is_file():
+            if within and os.path.isfile(candidate):  # unlike Path.is_file, False for a name that is too long
                 headers = (
                     {"Cache-Control": "public, max-age=31536000, immutable"}
                     if clean.startswith("assets/")

@@ -5,6 +5,26 @@ import { api } from '../services/api';
 import { DEFAULT_AGENCY_NAME, DEFAULT_PRODUCT_TAGLINE } from '../utils/branding';
 import { startPkceLogin } from '../utils/pkce';
 
+/** The centred card behind the sign-in form and the "choose a new password" form. */
+export function AuthCard({ branding = {}, isDark = false, children }) {
+  const agencyName = branding.agency_name || DEFAULT_AGENCY_NAME;
+  const logoSrc = isDark ? branding.logo_dark || branding.logo_light : branding.logo_light || branding.logo_dark;
+  return (
+    <main className="h-screen overflow-y-auto bg-canvas text-ink flex p-6">
+      <div className="card w-full max-w-md space-y-6 m-auto">
+        <div className="flex items-center gap-3 pb-4 border-b border-border">
+          <Logo className="w-9 h-9" src={logoSrc} title={agencyName} />
+          <div className="leading-tight min-w-0">
+            <h1 className="text-lg font-bold text-ink truncate">{agencyName}</h1>
+            <p className="text-xs text-ink-muted truncate">{branding.product_tagline || DEFAULT_PRODUCT_TAGLINE}</p>
+          </div>
+        </div>
+        {children}
+      </div>
+    </main>
+  );
+}
+
 export default function AuthGate({ sessionExpired = false, authStatus, branding = {}, isDark = false, onAuthenticated }) {
   const [email, setEmail] = useState('');
   const [fullName, setFullName] = useState('');
@@ -12,10 +32,6 @@ export default function AuthGate({ sessionExpired = false, authStatus, branding 
   const [setupToken, setSetupToken] = useState('');
   const [error, setError] = useState(null);
   const [submitting, setSubmitting] = useState(false);
-
-  const agencyName = branding.agency_name || DEFAULT_AGENCY_NAME;
-  const tagline = branding.product_tagline || DEFAULT_PRODUCT_TAGLINE;
-  const logoSrc = isDark ? branding.logo_dark || branding.logo_light : branding.logo_light || branding.logo_dark;
 
   const isBootstrap = Boolean(authStatus?.needs_bootstrap);
   const needsSetupToken = isBootstrap && Boolean(authStatus?.bootstrap_token_required);
@@ -38,16 +54,7 @@ export default function AuthGate({ sessionExpired = false, authStatus, branding 
   }
 
   return (
-    <main className="h-screen overflow-y-auto bg-canvas text-ink flex p-6">
-      <div className="card w-full max-w-md space-y-6 m-auto">
-        <div className="flex items-center gap-3 pb-4 border-b border-border">
-          <Logo className="w-9 h-9" src={logoSrc} title={agencyName} />
-          <div className="leading-tight min-w-0">
-            <h1 className="text-lg font-bold text-ink truncate">{agencyName}</h1>
-            <p className="text-xs text-ink-muted truncate">{tagline}</p>
-          </div>
-        </div>
-
+    <AuthCard branding={branding} isDark={isDark}>
         {isLocal ? (
           <form onSubmit={handleSubmit} className="space-y-4">
             <div>
@@ -140,6 +147,7 @@ export default function AuthGate({ sessionExpired = false, authStatus, branding 
               <Lock className="w-4 h-4" aria-hidden="true" />
               <span>{submitting ? 'Signing in…' : isBootstrap ? 'Create admin & sign in' : 'Sign in'}</span>
             </button>
+            {!isBootstrap && <p className="help-text">Forgotten your password? Ask an administrator for a reset link.</p>}
           </form>
         ) : (
           <div className="space-y-4">
@@ -174,7 +182,6 @@ export default function AuthGate({ sessionExpired = false, authStatus, branding 
             )}
           </div>
         )}
-      </div>
-    </main>
+    </AuthCard>
   );
 }

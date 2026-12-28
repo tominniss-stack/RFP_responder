@@ -155,6 +155,7 @@ export default function BrandingSetup({
   priceCount = 0,
   hasAnyKey = false,
   onSeedSampleData,
+  onRemoveSampleData,
   seeding = false,
   onBundleApplied,
 }) {
@@ -319,6 +320,8 @@ export default function BrandingSetup({
               actionLabel: dataComplete ? 'Manage pricing' : 'Load sample data',
               onAction: dataComplete ? () => onGoToTab?.('pricing') : onSeedSampleData,
               busy: seeding,
+              extraLabel: kbCount + priceCount > 0 ? 'Remove sample data' : null,
+              onExtra: onRemoveSampleData,
             },
             {
               done: exportReady,
@@ -348,14 +351,26 @@ export default function BrandingSetup({
                 </div>
               </div>
               {step.actionLabel && (
-                <button
-                  type="button"
-                  onClick={step.onAction}
-                  disabled={step.busy}
-                  className="text-xs font-semibold text-accent underline underline-offset-2 hover:text-accent-hover self-start sm:self-center flex-shrink-0 disabled:opacity-50"
-                >
-                  {step.busy ? 'Loading…' : step.actionLabel}
-                </button>
+                <div className="flex flex-wrap gap-x-4 gap-y-2 self-start sm:self-center flex-shrink-0">
+                  {step.extraLabel && (
+                    <button
+                      type="button"
+                      onClick={step.onExtra}
+                      disabled={step.busy}
+                      className="text-xs font-semibold text-ink-muted underline underline-offset-2 hover:text-ink disabled:opacity-50"
+                    >
+                      {step.extraLabel}
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    onClick={step.onAction}
+                    disabled={step.busy}
+                    className="text-xs font-semibold text-accent underline underline-offset-2 hover:text-accent-hover disabled:opacity-50"
+                  >
+                    {step.busy ? 'Working…' : step.actionLabel}
+                  </button>
+                </div>
               )}
             </li>
           ))}

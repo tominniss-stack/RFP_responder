@@ -11,6 +11,7 @@ from typing import Any, Dict
 from fastapi import APIRouter, Depends, HTTPException, status
 
 from app.database import get_db
+from app.models import remove_sample_data
 from app.schemas import (
     MAX_MONEY,
     ConfigBundleApplyRequest,
@@ -23,6 +24,7 @@ from app.schemas import (
 from app.services.auth import Principal, enforce_ai_rate_limit, enforce_endpoint_rate_limit, get_current_principal, record_audit_event, require_roles
 from app.services.crypto import encrypt_secret
 from app.services.llm import DEFAULT_LOCAL_BASE_URL, list_provider_models, validate_outbound_url
+from app.services.vector_store import get_vector_store
 
 router = APIRouter(prefix="/settings", tags=["Settings"])
 
@@ -198,6 +200,21 @@ _BRAND_LEAD_ALLOWED_FIELDS = {
     "require_approval_for_export",
     "editors_see_margin",
 }
+
+
+@router.delete("/sample-data")
+def delete_sample_data(
+    conn: sqlite3.Connection = Depends(get_db),
+    principal: Principal = Depends(require_roles("admin", "brand_lead")),
+):
+    """Remove the sample prices and documents that came with the app. Edited ones are kept."""
+    prices, documents = remove_sample_data(conn)
+    conn.execute("UPDATE settings SET trial_mode = 0 WHERE id = 1;")
+    conn.commit()
+    for doc_id in documents:
+        get_vector_store().delete_document(doc_id)
+    record_audit_event(conn, principal, "settings.sample_data_removed", "settings", "1", f"Removed {prices} sample prices and {len(documents)} sample documents")
+    return {"prices": prices, "documents": len(documents)}
 
 
 @router.put("", response_model=SettingsResponse)

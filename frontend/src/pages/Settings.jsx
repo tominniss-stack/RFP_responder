@@ -1,5 +1,5 @@
 import React, { useState, useEffect, useCallback } from 'react';
-import { Key, Cpu, MessageSquare, FileCheck, Save, RotateCcw, Eye, EyeOff, ArrowUpRight, Tag, Banknote, Sliders, Trash2, RefreshCw, LayoutTemplate, Shield, FileText } from 'lucide-react';
+import { Key, Cpu, MessageSquare, FileCheck, Save, RotateCcw, Eye, EyeOff, ArrowUpRight, Tag, Banknote, Sliders, Trash2, RefreshCw, LayoutTemplate, Shield, FileText, UserRound } from 'lucide-react';
 import { api } from '../services/api';
 import ServicesAdmin from './ServicesAdmin';
 import PricingAdmin from './PricingAdmin';
@@ -7,6 +7,7 @@ import BrandingSetup from '../components/BrandingSetup';
 import BrandVoiceSettings from '../components/BrandVoiceSettings';
 import DocumentTemplateSettings from '../components/DocumentTemplateSettings';
 import SecuritySettings from '../components/SecuritySettings';
+import AccountSettings from '../components/AccountSettings';
 import { DEFAULT_AGENCY_NAME, DEFAULT_PRODUCT_TAGLINE, applyBranding } from '../utils/branding';
 import { onTabListKeyDown } from '../utils/ui';
 import { useUnsavedChanges } from '../utils/unsaved';
@@ -453,17 +454,44 @@ export default function Settings({ onSettingsUpdated, initialTab = 'ai', isDark 
     }
   }
 
+  async function refreshCounts() {
+    const [kbs, prices] = await Promise.all([
+      api.getKBDocuments().catch(() => []),
+      api.getPriceItems().catch(() => []),
+    ]);
+    setKbCount(Array.isArray(kbs) ? kbs.length : 0);
+    setPriceCount(Array.isArray(prices) ? prices.length : 0);
+  }
+
+  async function handleRemoveSampleData() {
+    const ok = await confirm({
+      title: 'Remove the sample data?',
+      message: 'This deletes the sample documents and prices that came with the app. Anything you added or edited is kept.',
+      confirmLabel: 'Remove sample data',
+      danger: true,
+    });
+    if (!ok) return;
+    setSeeding(true);
+    try {
+      const { prices, documents } = await api.removeSampleData();
+      await refreshCounts();
+      setFormData((prev) => ({ ...prev, trial_mode: false }));
+      onSettingsUpdated?.({ trial_mode: false });
+      toast.success(prices + documents ? `Removed ${documents} sample documents and ${prices} sample prices.` : 'There was no sample data left to remove.');
+    } catch (err) {
+      toast.error(err.message || 'Could not remove the sample data.');
+    } finally {
+      setSeeding(false);
+    }
+  }
+
   async function handleSeedSampleData() {
     setSeeding(true);
     try {
+      await api.seedPriceItems();
       await api.seedKBDocuments();
-      const [kbs, prices] = await Promise.all([
-        api.getKBDocuments().catch(() => []),
-        api.getPriceItems().catch(() => []),
-      ]);
-      setKbCount(Array.isArray(kbs) ? kbs.length : 0);
-      setPriceCount(Array.isArray(prices) ? prices.length : 0);
-      toast.success('Sample knowledge base documents loaded.');
+      await refreshCounts();
+      toast.success('Sample documents and prices loaded.');
     } catch (err) {
       toast.error(err.message || 'Could not load sample data.');
     } finally {
@@ -518,6 +546,8 @@ export default function Settings({ onSettingsUpdated, initialTab = 'ai', isDark 
           { id: 'services', label: 'Services', icon: Tag },
           { id: 'pricing', label: 'Rate card', icon: Banknote },
         ];
+  const hasPassword = authStatus?.auth_mode === 'local' && Boolean(authStatus?.user);
+  if (hasPassword) tabs.push({ id: 'account', label: 'Account', icon: UserRound });
 
   useEffect(() => {
     const allowedIds = tabs.map((t) => t.id);
@@ -569,7 +599,7 @@ export default function Settings({ onSettingsUpdated, initialTab = 'ai', isDark 
               tabIndex={active ? 0 : -1}
               id={`settings-tab-${t.id}`}
               onClick={() => setActiveTab(t.id)}
-              className={`tab -mb-px flex items-center gap-2 whitespace-nowrap ${active ? 'tab-active' : ''}`}
+              className={`tab px-3 -mb-px flex items-center gap-2 whitespace-nowrap ${active ? 'tab-active' : ''}`}
             >
               <Icon className="w-4 h-4" aria-hidden="true" />
               <span>{t.label}</span>
@@ -597,6 +627,7 @@ export default function Settings({ onSettingsUpdated, initialTab = 'ai', isDark 
             priceCount={priceCount}
             hasAnyKey={Boolean(formData.claude_api_key || formData.gemini_api_key || formData.groq_api_key)}
             onSeedSampleData={handleSeedSampleData}
+            onRemoveSampleData={handleRemoveSampleData}
             seeding={seeding}
             onBundleApplied={handleBundleApplied}
           />
@@ -628,6 +659,12 @@ export default function Settings({ onSettingsUpdated, initialTab = 'ai', isDark 
       {isAdmin && activeTab === 'security' && (
         <div role="tabpanel" id="settings-panel-security" aria-labelledby="settings-tab-security">
           <SecuritySettings authStatus={authStatus} />
+        </div>
+      )}
+
+      {hasPassword && activeTab === 'account' && (
+        <div role="tabpanel" id="settings-panel-account" aria-labelledby="settings-tab-account">
+          <AccountSettings user={authStatus.user} />
         </div>
       )}
 
