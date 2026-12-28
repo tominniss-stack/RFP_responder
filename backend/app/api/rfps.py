@@ -171,7 +171,7 @@ def _parse_services_input(
                 service_ids.append(int(clean_item))
             elif len(clean_item) > 200:
                 raise HTTPException(
-                    status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                    status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
                     detail="Service names can be at most 200 characters.",
                 )
             elif clean_item:
@@ -217,7 +217,7 @@ async def upload_rfp(
     except ValidationError as exc:
         problem = exc.errors()[0]
         raise HTTPException(
-            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
             detail=f"{problem['loc'][0]}: {problem['msg'].removeprefix('Value error, ')}",
         )
 
@@ -424,7 +424,7 @@ def create_rfp(
     client_name = payload.client_name.strip()
     if not client_name:
         raise HTTPException(
-            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
             detail="Client name is required",
         )
 
@@ -641,7 +641,7 @@ def update_rfp(
         allowed_rfp_statuses = ("draft", "submitted", "won", "lost", "no decision")
         if st_val not in allowed_rfp_statuses:
             raise HTTPException(
-                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
                 detail=f"Invalid RFP status '{payload['status']}'. Allowed: {', '.join(allowed_rfp_statuses)}",
             )
         payload["status"] = st_val
@@ -678,7 +678,7 @@ def update_rfp(
     if "feedback_category" in payload and payload["feedback_category"]:
         if payload["feedback_category"] not in FEEDBACK_CATEGORIES:
             raise HTTPException(
-                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
                 detail=f"Invalid feedback_category. Allowed: {', '.join(FEEDBACK_CATEGORIES)}",
             )
     elif "outcome_feedback" in payload:
@@ -694,7 +694,7 @@ def update_rfp(
         parsed_link = urlparse(link_val)
         if parsed_link.scheme not in ("http", "https") or not parsed_link.netloc:
             raise HTTPException(
-                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
                 detail="final_doc_link must be a valid http:// or https:// URL.",
             )
         payload["final_doc_link"] = link_val
@@ -936,7 +936,7 @@ def _clean_classification(raw: str) -> str:
     cat = raw.lower().strip().replace(" ", "_")
     if cat not in SECTION_CLASSIFICATIONS:
         raise HTTPException(
-            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
             detail=f"Invalid classification category. Allowed: {SECTION_CLASSIFICATIONS}",
         )
     return cat
@@ -971,7 +971,7 @@ def update_section(
         st = str(payload["status"]).lower().strip()
         if st not in ["pending", "drafted", "resolved"]:
             raise HTTPException(
-                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
                 detail="Invalid section status. Allowed: pending, drafted, resolved",
             )
         payload["status"] = st
@@ -1585,14 +1585,14 @@ def resolve_open_question(
     allowed_statuses = {"open", "resolved"}
     if status_val not in allowed_statuses:
         raise HTTPException(
-            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
             detail=f"Invalid status '{status_val}'. Must be one of: {', '.join(sorted(allowed_statuses))}",
         )
 
     # Validate resolution is not blank/whitespace when resolving
     if status_val == "resolved" and not resolution:
         raise HTTPException(
-            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
             detail="Resolution text must not be blank when resolving an open question.",
         )
 

@@ -31,6 +31,7 @@ from app.services.auth import (
     create_password_reset,
     create_session,
     delete_session,
+    enforce_ip_rate_limit,
     find_password_reset,
     get_auth_mode,
     get_current_principal,
@@ -199,6 +200,7 @@ def bootstrap_admin(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail="Bootstrap is only available when AUTH_MODE=local.",
         )
+    enforce_ip_rate_limit(conn, _client_ip(request), "bootstrap", "BOOTSTRAP_RATE_LIMIT_PER_5M", 10, window=300.0)
     # Without this, whoever reaches a freshly deployed instance first becomes its administrator.
     _check_bootstrap_token(payload.bootstrap_token)
     email = payload.email.strip().lower()
@@ -368,8 +370,9 @@ def _user_for_reset(conn: sqlite3.Connection, token: str) -> sqlite3.Row:
 
 
 @router.post("/password-reset/check")
-def check_reset_link(payload: PasswordResetCheck, conn: sqlite3.Connection = Depends(get_db)):
+def check_reset_link(payload: PasswordResetCheck, request: Request, conn: sqlite3.Connection = Depends(get_db)):
     """Say whose password a link is for, before they type a new one."""
+    enforce_ip_rate_limit(conn, _client_ip(request), "reset_check", "RESET_CHECK_RATE_LIMIT_PER_5M", 20, window=300.0)
     return {"email": _user_for_reset(conn, payload.token)["email"]}
 
 
@@ -381,6 +384,7 @@ def reset_password(
     conn: sqlite3.Connection = Depends(get_db),
 ):
     """Choose a new password with a one-time link, and sign in. Earlier sessions are signed out."""
+    enforce_ip_rate_limit(conn, _client_ip(request), "reset_apply", "RESET_RATE_LIMIT_PER_5M", 10, window=300.0)
     user = _user_for_reset(conn, payload.token)
     _require_good_password(payload.password, user["email"], user["full_name"] or "")
     pw_hash = hash_password(payload.password)

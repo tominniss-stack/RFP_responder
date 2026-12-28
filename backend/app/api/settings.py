@@ -533,7 +533,7 @@ def import_config_bundle(
     # 3. RAG weights
     rag_in = bundle.get("rag_weights") or {}
     for k in ("weight_won", "weight_lost"):
-        if k in rag_in and isinstance(rag_in[k], (int, float)) and 0 <= rag_in[k] <= 100:
+        if k in rag_in and isinstance(rag_in[k], (int, float)) and not isinstance(rag_in[k], bool) and 0 <= rag_in[k] <= 100:
             new_val = float(rag_in[k])
             old_val = float(existing.get(k) if existing.get(k) is not None else (1.25 if k == "weight_won" else 0.90))
             if abs(old_val - new_val) > 1e-6:
@@ -556,6 +556,7 @@ def import_config_bundle(
         and str(p.get("description", "")).strip()
         and p.get("unit") in ("day rate", "fixed", "monthly retainer")
         and isinstance(p.get("amount"), (int, float))
+        and not isinstance(p.get("amount"), bool)
         and 0 <= p["amount"] <= MAX_MONEY
         and str(p["description"]).strip().lower() not in existing_prices
     ]

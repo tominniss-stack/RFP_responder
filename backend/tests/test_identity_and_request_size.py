@@ -161,3 +161,94 @@ class TestRequestSize(_AppTest):
         with patch.object(auth_service.hashlib, "scrypt", slow), ThreadPoolExecutor(16) as pool:
             list(pool.map(auth_service.hash_password, ["copper violin harbour"] * 16))
         self.assertLessEqual(len(used), 4)
+
+    def test_viewer_cannot_buffer_more_than_64kb(self):
+        self.use_logins()
+        self.client.post("/api/auth/users", json={"email": "v@ex.com", "role": "viewer", "password": PASSWORD})
+        viewer = TestClient(app, raise_server_exceptions=False)
+        self.assertEqual(viewer.post("/api/auth/login", json={"email": "v@ex.com", "password": PASSWORD}).status_code, 200)
+        self.assertEqual(self.send(MAX_SIGNED_OUT_BODY_BYTES + 1, client=viewer, path="/api/rfps"), 413)
+
+
+class TestPass4SecurityHardening(_AppTest):
+    def test_malformed_referer_rejected_by_csrf(self):
+        self.use_logins()
+        with patch("app.main._IS_PROD", True):
+            for bad_ref in ("about:blank", "not-a-url", "javascript:alert(1)"):
+                r = self.client.post("/api/services", json={"name": f"Bad-{bad_ref}"}, headers={"Referer": bad_ref})
+                self.assertEqual(r.status_code, 403, bad_ref)
+
+    def test_oidc_rejects_empty_sub_and_marks_non_true_email_verified(self):
+        import base64
+        from cryptography.hazmat.primitives.asymmetric import rsa, padding
+        from cryptography.hazmat.primitives import hashes
+
+        priv = rsa.generate_private_key(65537, 2048)
+        pn = priv.public_key().public_numbers()
+        b64 = lambda b: base64.urlsafe_b64encode(b).rstrip(b"=").decode("ascii")
+        jwk = {"kty": "RSA", "kid": "k1", "n": b64(pn.n.to_bytes((pn.n.bit_length() + 7) // 8, "big")), "e": b64(pn.e.to_bytes((pn.e.bit_length() + 7) // 8, "big"))}
+        hdr = b64(json.dumps({"alg": "RS256", "kid": "k1"}).encode())
+        pld = b64(json.dumps({"iss": "https://demo.eu.auth0.com/", "aud": "api", "exp": time.time() + 300, "sub": "   "}).encode())
+        sig = b64(priv.sign(f"{hdr}.{pld}".encode(), padding.PKCS1v15(), hashes.SHA256()))
+        with patch.dict(os.environ, {"AUTH0_DOMAIN": "demo.eu.auth0.com", "AUTH0_AUDIENCE": "api"}):
+            with self.assertRaises(HTTPException) as ctx:
+                auth_service.verify_oidc_jwt(f"{hdr}.{pld}.{sig}", "auth0", jwks_override=[jwk])
+            self.assertEqual(ctx.exception.status_code, 401)
+
+        with patch.dict(os.environ, {"AUTH_MODE": "auth0"}), patch.object(
+            auth_service, "verify_oidc_jwt", return_value={"sub": "auth0|u1", "email": "u@co.uk", "email_verified": 0, "role": "viewer"}
+        ):
+            r = self.client.get("/api/auth/status", headers={"Authorization": "Bearer tok"})
+            self.assertEqual(r.json()["user"]["email"], "u@co.uk (unverified)")
+
+    def test_bid_content_version_tracks_original_text_and_local_only(self):
+        self.use_logins()
+        rid = self.client.post("/api/rfps", json={"client_name": "Client"}).json()["id"]
+        sid = self.client.post(f"/api/rfps/{rid}/sections", json={"heading": "Q1", "original_text": "Ask A"}).json()["id"]
+        v1 = self.bid(rid)["content_version"]
+        self.client.patch(f"/api/rfps/{rid}/sections/{sid}", json={"original_text": "Ask B"})
+        v2 = self.bid(rid)["content_version"]
+        self.assertNotEqual(v1, v2)
+        self.client.put(f"/api/rfps/{rid}", json={"local_only": True})
+        v3 = self.bid(rid)["content_version"]
+        self.assertNotEqual(v2, v3)
+
+    def test_bundle_import_ignores_boolean_numeric_fields(self):
+        self.use_logins()
+        r = self.client.post(
+            "/api/settings/bundle",
+            json={
+                "bundle": {
+                    "schema_version": 1,
+                    "rag_weights": {"weight_won": True, "weight_lost": False},
+                    "price_items": [{"description": "Bool Fee", "unit": "fixed", "amount": True}],
+                },
+                "preview": True,
+            },
+        )
+        self.assertEqual(r.status_code, 200)
+        self.assertEqual(r.json()["counts"]["price_items_added"], 0)
+        self.assertEqual(r.json()["counts"]["settings_fields"], 0)
+
+    def test_auth_helper_routes_rate_limit_by_ip(self):
+        self.use_logins()
+        with patch.dict(os.environ, {"ENFORCE_RATE_LIMIT": "1", "RESET_CHECK_RATE_LIMIT_PER_5M": "1", "RESET_RATE_LIMIT_PER_5M": "1"}):
+            r1 = self.client.post("/api/auth/password-reset/check", json={"token": "x" * 30})
+            r2 = self.client.post("/api/auth/password-reset/check", json={"token": "x" * 30})
+            self.assertEqual((r1.status_code, r2.status_code), (400, 429))
+            p1 = self.client.post("/api/auth/password-reset", json={"token": "x" * 30, "password": PASSWORD})
+            p2 = self.client.post("/api/auth/password-reset", json={"token": "x" * 30, "password": PASSWORD})
+            self.assertEqual((p1.status_code, p2.status_code), (400, 429))
+
+    def test_scrypt_saturation_returns_503(self):
+        fake_sem = threading.BoundedSemaphore(1)
+        fake_sem.acquire()
+        try:
+            with patch.object(auth_service, "_SCRYPT_SEMAPHORE", fake_sem), patch.object(
+                fake_sem, "acquire", return_value=False
+            ):
+                with self.assertRaises(HTTPException) as ctx:
+                    auth_service.hash_password(PASSWORD)
+                self.assertEqual(ctx.exception.status_code, 503)
+        finally:
+            fake_sem.release()

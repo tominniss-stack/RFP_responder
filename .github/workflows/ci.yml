@@ -32,6 +32,9 @@ jobs:
           cache: pip
           cache-dependency-path: backend/requirements.txt
       - run: pip install -r backend/requirements-dev.txt
+      - name: Python dependency audit
+        if: matrix.python == '3.12'
+        run: pip install pip-audit && pip-audit -r backend/requirements.txt
       - name: Backend unit tests
         working-directory: backend
         run: python -m pytest tests/ -q

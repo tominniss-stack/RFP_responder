@@ -21,6 +21,7 @@ import os
 import re
 import secrets
 import sqlite3
+import threading
 import time
 import urllib.error
 import urllib.request
@@ -144,20 +145,30 @@ _SCRYPT_N, _SCRYPT_R, _SCRYPT_P = 2**14, 8, 5
 _SCRYPT_PREFIX = f"scrypt${_SCRYPT_N}${_SCRYPT_R}${_SCRYPT_P}$"
 _OLD_SCRYPT_PREFIX = "scrypt$16384$8$1$"  # used before, with a fifth of the work
 # Each check takes 16 MB, and Linux keeps that much for every thread that has ever made one. So a rush of
-# sign-ins queues for the same few threads instead of filling a small server.
+# sign-ins queues for the same few threads instead of filling a small server, and excess callers get 503
+# instead of blocking every API worker thread.
 _SCRYPT_THREADS = ThreadPoolExecutor(max_workers=4, thread_name_prefix="scrypt")
+_SCRYPT_SEMAPHORE = threading.BoundedSemaphore(8)
 
 
 def _scrypt_derive(
     password: str, salt: bytes, n: int = _SCRYPT_N, r: int = _SCRYPT_R, p: int = _SCRYPT_P, dklen: int = 32
 ) -> bytes:
-    if hasattr(hashlib, "scrypt"):
-        return _SCRYPT_THREADS.submit(
-            hashlib.scrypt, password.encode("utf-8"), salt=salt, n=n, r=r, p=p, dklen=dklen
-        ).result()
-    from cryptography.hazmat.primitives.kdf.scrypt import Scrypt
-    kdf = Scrypt(salt=salt, length=dklen, n=n, r=r, p=p)
-    return _SCRYPT_THREADS.submit(kdf.derive, password.encode("utf-8")).result()
+    if not _SCRYPT_SEMAPHORE.acquire(timeout=2.0):
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Sign-in is busy right now. Please wait a moment and try again.",
+        )
+    try:
+        if hasattr(hashlib, "scrypt"):
+            return _SCRYPT_THREADS.submit(
+                hashlib.scrypt, password.encode("utf-8"), salt=salt, n=n, r=r, p=p, dklen=dklen
+            ).result()
+        from cryptography.hazmat.primitives.kdf.scrypt import Scrypt
+        kdf = Scrypt(salt=salt, length=dklen, n=n, r=r, p=p)
+        return _SCRYPT_THREADS.submit(kdf.derive, password.encode("utf-8")).result()
+    finally:
+        _SCRYPT_SEMAPHORE.release()
 
 
 def hash_password(password: str) -> str:
@@ -514,6 +525,46 @@ def enforce_ai_rate_limit(conn: sqlite3.Connection, principal: Principal, action
     enforce_endpoint_rate_limit(conn, principal, f"ai:{action}", "AI_RATE_LIMIT_PER_MIN", 60, window=60.0)
 
 
+def enforce_ip_rate_limit(
+    conn: sqlite3.Connection,
+    ip: str,
+    action: str,
+    limit_env: str,
+    default_limit: int,
+    window: float = 300.0,
+) -> None:
+    """Shared SQLite-backed per-IP/network rate limiter for unauthenticated auth helper routes."""
+    is_mock_or_test = os.environ.get("MOCK_LLM") == "1" or os.environ.get("TEST_MODE") == "1"
+    enforced = (
+        os.environ.get("ENFORCE_RATE_LIMIT") == "1"
+        or os.environ.get("ENFORCE_AI_RATE_LIMIT") == "1"
+    )
+    if is_mock_or_test and not enforced:
+        return
+    try:
+        limit = max(1, int(os.environ.get(limit_env, str(default_limit))))
+    except ValueError:
+        limit = default_limit
+    now = time.time()
+    network = _address_groups(ip)[0][0]
+    bucket = f"iprl:{action}:{network}"
+    try:
+        cnt = conn.execute(
+            "SELECT COUNT(*) FROM rate_limit_events WHERE bucket = ? AND created_at > ?;",
+            (bucket, now - window),
+        ).fetchone()[0]
+        if int(cnt) >= limit:
+            raise HTTPException(
+                status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+                detail="Too many requests from this connection. Please wait a few minutes and try again.",
+            )
+        conn.execute("INSERT INTO rate_limit_events (bucket, created_at) VALUES (?, ?);", (bucket, now))
+        conn.execute("DELETE FROM rate_limit_events WHERE created_at < ?;", (now - max(600.0, window * 2),))
+        conn.commit()
+    except sqlite3.OperationalError:
+        pass
+
+
 # ---------------------------------------------------------------------------
 # RS256 JWKS Verification (Clerk / Auth0 / Okta) via cryptography
 # ---------------------------------------------------------------------------
@@ -642,6 +693,10 @@ def verify_oidc_jwt(token: str, mode: str, jwks_override: Optional[List[Dict[str
         aud_list = aud if isinstance(aud, list) else ([aud] if aud else [])
         if expected_aud not in aud_list:
             raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Token audience mismatch.")
+
+    sub = str(claims.get("sub") or "").strip()
+    if not sub:
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Token is missing subject (sub) claim.")
 
     return claims
 
@@ -796,11 +851,14 @@ def get_current_principal(
             status_code=status.HTTP_403_FORBIDDEN,
             detail="This account is not signed in to the organisation this workspace belongs to.",
         )
-    sub = str(claims.get("sub", ""))
+    sub = str(claims.get("sub") or "").strip()
     email = str(claims.get("email") or claims.get("preferred_username") or sub or "unknown")
     full_name = str(claims.get("name") or email)
-    if str(claims.get("email_verified", "")).lower() == "false":
-        email = f"{email} (unverified)"  # it may be a colleague's, so never show or record it as if it were theirs
+    if "email_verified" in claims:
+        ev = claims.get("email_verified")
+        is_verified = ev is True or (isinstance(ev, str) and ev.strip().lower() == "true")
+        if not is_verified:
+            email = f"{email} (unverified)"  # it may be a colleague's, so never show or record it as if it were theirs
     role = resolve_sso_role(claims, mode)
     if role is None:
         raise HTTPException(

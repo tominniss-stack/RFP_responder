@@ -118,7 +118,7 @@ class TestExactPriceInjectionEmpirical(BaseChallengerTestCase):
             self.assertIn(expected_line, draft, f"Missing exact formatted line for '{item['description']}'")
 
     def test_02_zero_approximation_patterns(self):
-        """Verify zero approximation or rounding phrases ('around \d+', 'approx', 'approximately', '~', etc.)."""
+        r"""Verify zero approximation or rounding phrases ('around \d+', 'approx', 'approximately', '~', etc.)."""
         srv = self.client.post("/api/services", json={"name": "Data Analytics"}).json()
         sid = srv["id"]
 

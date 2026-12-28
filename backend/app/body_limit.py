@@ -15,12 +15,17 @@ MAX_SIGNED_OUT_BODY_BYTES = 64 * 1024
 
 
 def _sign_in_problem(scope):
-    """The reply for a request that isn't from a signed-in person, or None if it is."""
+    """The reply for a request that isn't allowed a >64 KB body, or None if it is."""
     try:
         with get_db_context() as conn:
-            get_current_principal(Request(scope), conn)
+            principal = get_current_principal(Request(scope), conn)
     except HTTPException as exc:
         return JSONResponse(status_code=exc.status_code, content={"detail": exc.detail})
+    if principal.role == "viewer":
+        return JSONResponse(
+            status_code=413,
+            content={"detail": "Viewer accounts cannot send requests larger than 64 KB."},
+        )
     return None
 
 

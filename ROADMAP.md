@@ -101,6 +101,14 @@
   - **Logging, PKCE & rate limits (`export.py`, `pkce.js`, `rfp_extras.py`, `settings.py`):** created `google_export.log` with mode `0600`, 5 MB rotation (`.1`), and stripped raw draft text on live & production mock exports (truncated/restricted existing local log); enforced `https:` / localhost `http:` scheme allowlist in `pkce.js`; added shared SQLite rate limits on CRM read lookup (`30/min`) and config bundle import (`10/min`).
   - Verified **`14/14`** Pass 3 PoC checks, **`20/20`** Pass 2 security checks, **`31/31`** deployment audit, **`26/26`** Round 3, **`12/12`** Round 4, **`21/21`** Round 5 CRM, **`98/98`** stress, **`12/12`** clean-room dry run, **`410/410`** pytest (`121` backend + `289` root, `0` leftover uploads), `lint:theme` `4/4`, and `build:frontend` clean (`1.55s`).
 
+- [x] **Pass 4 `/security-audit` & fixes on `security-hardening` branch** (2026-12-28):
+  - **CSRF (`main.py`):** rejected malformed `Referer` headers (`about:blank`, `not-a-url`, `javascript:...`) with `403` instead of bypassing the origin check.
+  - **OIDC (`services/auth.py`):** rejected empty/missing `sub` (`401`) so `Principal.identity` never falls back to mutable email; marked `email_verified` as `(unverified)` for any non-true value (`False`, `0`, `None`, `""`).
+  - **DoS & memory bounds (`services/auth.py`, `body_limit.py`, `api/auth.py`):** added `_SCRYPT_SEMAPHORE` (`BoundedSemaphore(8)`, 2s timeout → `503`) to prevent login bursts from saturating FastAPI worker threads; capped `viewer` requests at 64 KB (`413`) in `BodyLimitMiddleware`; added IP-based SQLite rate limiting (`enforce_ip_rate_limit`) on `/api/auth/bootstrap`, `/password-reset/check`, and `/password-reset`.
+  - **Hardening (`review.py`, `settings.py`, `AuthGate.jsx`, `Procfile`):** added `original_text`, `classification`, `word_limit`, `discount_reason`, and `local_only` to `bid_content_version`; excluded `bool` from numeric bundle fields; validated `sso_login_url` scheme (`https:` / localhost `http:`); switched `Procfile` to `python run.py` so `os.umask(0o077)` applies; restricted local `backend/data/rfp_assistant.db*` to `0600`.
+  - **Cleanup & CI (`rfps.py`, `rfp_extras.py`, `kb.py`, `test_pricing_engine.py`, `conftest.py`, `ci.yml`):** replaced all 14 deprecated `HTTP_422_UNPROCESSABLE_ENTITY` references with `HTTP_422_UNPROCESSABLE_CONTENT`, fixed `SyntaxWarning` in `test_pricing_engine.py`, added `backend/tests/conftest.py` and `tests/conftest.py` to auto-isolate `UPLOAD_DIR` cleanly during tests, and added `pip-audit` to GitHub Actions CI.
+  - Verified **7 new regression tests**, **`202/202`** backend pytest (`103` subtests, 0 project warnings), **`289/289`** root pytest (**`491/491`**), **`79/79`** tiered E2E runner, **`9/9`** independent re-audit PoCs, `npm audit` (`0 vulnerabilities`), `lint:theme` `4/4`, `build:frontend` + `validate-build.cjs` clean (`1.59s`), `preflight.py` (`0` blockers), and `0` leftover upload files.
+
 ## In Progress
 
 - [ ] Ready for tomorrow's live pitch and demo on `http://localhost:3010` / `http://localhost:4010`:
@@ -118,5 +126,5 @@
 ## What's Left
 
 - [ ] Live CRM sandbox testing against real read-only-scoped HubSpot, Salesforce, Pipedrive, and Zoho CRM API tokens (dry-run responses only have been exercised so far).
-- [ ] Optional polish (non-blocking): set `UPLOAD_DIR` automatically in pytest `conftest.py`, SVG logo support inside `.docx` exports, PDF font-size heading promotion on pages that also contain tables, structured JSON logs / SIEM export, and committing/pushing the local working tree when ready.
+- [ ] Optional polish (non-blocking): SVG logo support inside `.docx` exports, PDF font-size heading promotion on pages that also contain tables, structured JSON logs / SIEM export, and committing/pushing the local working tree when ready.
 - [ ] Multi-tenant SaaS architecture & optional Supabase runtime port (currently single-replica container-per-agency; `deploy/supabase/schema.sql` provides the Postgres + `pgvector` schema blueprint).

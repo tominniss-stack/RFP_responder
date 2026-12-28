@@ -530,7 +530,7 @@ def set_rfp_approval(
     if payload.approval_status == "approved":
         if not payload.content_version:
             raise HTTPException(
-                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
                 detail="Reload the bid before approving it, so the approval covers the version you read.",
             )
         if payload.content_version != bid_content_version(conn, rfp_id):
@@ -808,7 +808,7 @@ def update_rfp_pricing_settings(
     eff_val = data.get("discount_value", rfp["discount_value"] if "discount_value" in rfp.keys() else 0)
     if eff_type == "percent" and eff_val is not None and float(eff_val) > 100.0:
         raise HTTPException(
-            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
             detail="Percentage discount cannot exceed 100%.",
         )
     if data:

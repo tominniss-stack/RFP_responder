@@ -234,7 +234,7 @@ async def security_headers_and_csrf_middleware(request: Request, call_next):
         elif referer:
             rp = urlparse(referer)
             ref_origin = f"{rp.scheme}://{rp.netloc}" if rp.scheme and rp.netloc else ""
-            if ref_origin and ref_origin not in allowed:
+            if not ref_origin or ref_origin not in allowed:
                 return JSONResponse(
                     status_code=status.HTTP_403_FORBIDDEN,
                     content={"detail": "Cross-origin state-changing request rejected."},

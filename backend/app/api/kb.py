@@ -261,7 +261,7 @@ def create_kb_document(
     """Create and index a new Knowledge Base document."""
     if payload.type not in ALLOWED_KB_TYPES:
         raise HTTPException(
-            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
             detail=f"Invalid document type. Allowed: {ALLOWED_KB_TYPES}",
         )
 
@@ -379,7 +379,7 @@ def update_kb_document(
     if payload.type is not None:
         if payload.type not in ALLOWED_KB_TYPES:
             raise HTTPException(
-                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
                 detail=f"Invalid document type. Allowed: {ALLOWED_KB_TYPES}",
             )
         fields.append("type = ?")

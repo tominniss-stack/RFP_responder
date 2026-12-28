@@ -5,6 +5,17 @@ import { api } from '../services/api';
 import { DEFAULT_AGENCY_NAME, DEFAULT_PRODUCT_TAGLINE } from '../utils/branding';
 import { startPkceLogin } from '../utils/pkce';
 
+function isSafeSsoUrl(url) {
+  if (!url) return false;
+  try {
+    const parsed = new URL(url, window.location.origin);
+    const isLocalHttp = parsed.protocol === 'http:' && (parsed.hostname === 'localhost' || parsed.hostname === '127.0.0.1');
+    return parsed.protocol === 'https:' || isLocalHttp;
+  } catch {
+    return false;
+  }
+}
+
 /** The centred card behind the sign-in form and the "choose a new password" form. */
 export function AuthCard({ branding = {}, isDark = false, children }) {
   const agencyName = branding.agency_name || DEFAULT_AGENCY_NAME;
@@ -170,7 +181,7 @@ export default function AuthGate({ sessionExpired = false, authStatus, branding 
                 <Lock className="w-4 h-4" aria-hidden="true" />
                 <span>Sign in with {authStatus?.provider_label} (PKCE)</span>
               </button>
-            ) : (import.meta.env?.VITE_SSO_LOGIN_URL || authStatus?.sso_login_url) && (
+            ) : isSafeSsoUrl(import.meta.env?.VITE_SSO_LOGIN_URL || authStatus?.sso_login_url) && (
               <a
                 href={import.meta.env?.VITE_SSO_LOGIN_URL || authStatus?.sso_login_url}
                 className="btn-primary w-full inline-flex items-center justify-center gap-2"
