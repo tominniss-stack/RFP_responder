@@ -1,7 +1,7 @@
 import React from 'react';
 import { CheckCircle2, ChevronDown, ChevronUp, CornerDownRight, Loader2, PenLine } from 'lucide-react';
 
-export default function OpenQuestionsRibbon({ questions, sections, expanded, onToggle, inputs, onInputChange, resolving, onResolve, onJump }) {
+export default function OpenQuestionsRibbon({ questions, sections, expanded, onToggle, inputs, onInputChange, resolving, onResolve, onJump, canEdit = true }) {
   if (questions.length === 0) {
     return (
       <div className="mb-6 border-l-2 border-success pl-4 py-2 flex items-center justify-between text-sm" role="status">
@@ -22,7 +22,7 @@ export default function OpenQuestionsRibbon({ questions, sections, expanded, onT
           <h2 id="oq-heading" className="text-base font-bold tracking-tight text-ink">
             {questions.length} open information gap{questions.length === 1 ? '' : 's'} need{questions.length === 1 ? 's' : ''} attention
           </h2>
-          <p className="text-sm text-ink-muted mt-0.5">Missing facts or strategic decisions were flagged. Add a resolution to clear the marker and regenerate the section.</p>
+          <p className="text-sm text-ink-muted mt-0.5">Missing facts or strategic decisions were flagged.{canEdit && ' Add a resolution to clear the marker and regenerate the section.'}</p>
         </div>
         <button type="button" onClick={onToggle} className="btn-icon" aria-expanded={expanded} aria-controls="oq-list" aria-label={expanded ? 'Collapse open questions' : 'Expand open questions'}>
           {expanded ? <ChevronUp className="w-5 h-5" aria-hidden="true" /> : <ChevronDown className="w-5 h-5" aria-hidden="true" />}
@@ -46,6 +46,7 @@ export default function OpenQuestionsRibbon({ questions, sections, expanded, onT
                   <span className="text-xs text-ink-muted font-mono">Q#{q.id}</span>
                 </div>
                 <blockquote className="text-sm font-medium text-ink mb-3 pl-3 border-l border-border-strong">{q.question}</blockquote>
+                {canEdit && <>
                 <label htmlFor={inputId} className="field-label">
                   Resolution &amp; evidence
                 </label>
@@ -63,6 +64,7 @@ export default function OpenQuestionsRibbon({ questions, sections, expanded, onT
                     <span>{isResolving ? 'Resolving & regenerating…' : 'Resolve & regenerate section'}</span>
                   </button>
                 </div>
+                </>}
               </li>
             );
           })}

@@ -12,6 +12,7 @@ export function ConfirmProvider({ children }) {
   const [state, setState] = useState(null);
   const resolverRef = useRef(null);
   const confirmBtnRef = useRef(null);
+  const cancelBtnRef = useRef(null);
 
   const confirm = useCallback((opts) => {
     return new Promise((resolve) => {
@@ -40,10 +41,11 @@ export function ConfirmProvider({ children }) {
         onClose={() => settle(false)}
         title={state?.title}
         size="sm"
-        initialFocusRef={confirmBtnRef}
+        initialFocusRef={state?.danger ? cancelBtnRef : confirmBtnRef}
+        describedBy="confirm-message"
         footer={
           <>
-            <button type="button" className="btn-secondary" onClick={() => settle(false)}>
+            <button ref={cancelBtnRef} type="button" className="btn-secondary" onClick={() => settle(false)}>
               {state?.cancelLabel}
             </button>
             <button
@@ -59,7 +61,7 @@ export function ConfirmProvider({ children }) {
       >
         <div className="flex items-start gap-3">
           {state?.danger && <AlertTriangle className="w-5 h-5 text-danger flex-shrink-0 mt-0.5" aria-hidden="true" />}
-          <p className="text-sm text-ink">{state?.message}</p>
+          <p id="confirm-message" className="text-sm text-ink">{state?.message}</p>
         </div>
       </Modal>
     </ConfirmContext.Provider>

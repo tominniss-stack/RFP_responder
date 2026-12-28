@@ -235,6 +235,8 @@ async def security_headers_and_csrf_middleware(request: Request, call_next):
         response.headers.setdefault("Strict-Transport-Security", "max-age=31536000; includeSubDomains")
     if request.scope["path"].startswith("/api/"):
         csp = "default-src 'none'; frame-ancestors 'none'; base-uri 'none'"
+        # Bids and user details must not stay in the browser's disk cache after signing out.
+        response.headers.setdefault("Cache-Control", "no-store")
     else:
         csp = (
             "default-src 'self'; img-src 'self' data: blob:; "
@@ -297,6 +299,7 @@ app.include_router(pricing_router, prefix="/api", dependencies=_catalog_write_de
 app.include_router(auth_router, prefix="/api")
 
 
+@app.head("/api/health", include_in_schema=False)
 @app.get("/api/health", response_model=HealthResponse, tags=["Health"])
 def health_check():
     """Verify backend status and SQLite database connectivity without leaking internals."""
@@ -318,8 +321,8 @@ _STATIC_DIR = _resolve_static_dir()
 if _STATIC_DIR is not None:
     _RESERVED_PREFIXES = ("api/", "docs", "redoc", "openapi.json")
 
-    @app.get("/", include_in_schema=False)
-    @app.get("/{full_path:path}", include_in_schema=False)
+    @app.api_route("/", methods=["GET", "HEAD"], include_in_schema=False)
+    @app.api_route("/{full_path:path}", methods=["GET", "HEAD"], include_in_schema=False)
     def serve_spa(full_path: str = ""):
         clean = full_path.lstrip("/")
         if clean == "api" or any(clean == p.rstrip("/") or clean.startswith(p) for p in _RESERVED_PREFIXES):

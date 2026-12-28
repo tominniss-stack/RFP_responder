@@ -1,6 +1,9 @@
 import React, { useEffect, useRef, useId } from 'react';
 import { X } from 'lucide-react';
 
+// Open dialogs, newest last. Only the newest reacts to the keyboard.
+const openDialogs = [];
+
 const FOCUSABLE =
   'a[href], button:not([disabled]), textarea:not([disabled]), input:not([disabled]), select:not([disabled]), [tabindex]:not([tabindex="-1"])';
 
@@ -8,7 +11,7 @@ const FOCUSABLE =
  * Accessible modal dialog.
  * - role="dialog" + aria-modal + aria-labelledby
  * - Traps Tab focus inside, closes on Escape and scrim click
- * - Moves focus into the dialog on open and returns it to the opener on close
+ * - Moves focus to the first field (or first control) on open and returns it to the opener on close
  * - Locks body scroll while open
  */
 export default function Modal({
@@ -21,11 +24,20 @@ export default function Modal({
   size = 'md',
   initialFocusRef,
   closeOnScrim = true,
+  describedBy,
 }) {
   const panelRef = useRef(null);
+  const bodyRef = useRef(null);
   const openerRef = useRef(null);
   const titleId = useId();
   const descId = useId();
+
+  // Callers pass a new function on every render. Reading it from a ref keeps the effect below
+  // from running again, which would pull focus out of the field being typed in.
+  const onCloseRef = useRef(onClose);
+  useEffect(() => {
+    onCloseRef.current = onClose;
+  });
 
   useEffect(() => {
     if (!open) return undefined;
@@ -33,16 +45,26 @@ export default function Modal({
     const prevOverflow = document.body.style.overflow;
     document.body.style.overflow = 'hidden';
 
-    const target = initialFocusRef?.current || panelRef.current?.querySelector(FOCUSABLE) || panelRef.current;
+    const dialog = {};
+    openDialogs.push(dialog);
+
+    const target =
+      initialFocusRef?.current ||
+      bodyRef.current?.querySelector('input:not([disabled]):not([type="file"]), textarea:not([disabled]), select:not([disabled])') ||
+      panelRef.current?.querySelector(FOCUSABLE) ||
+      panelRef.current;
     target?.focus({ preventScroll: true });
 
     function onKey(e) {
+      if (openDialogs[openDialogs.length - 1] !== dialog) return;
+      // The sign-in form hides the page and its dialogs when a session ends, and needs the keyboard itself.
+      if (!panelRef.current?.getClientRects().length) return;
       if (e.key === 'Escape') {
-        e.stopPropagation();
-        onClose?.();
+        e.stopImmediatePropagation();
+        onCloseRef.current?.();
         return;
       }
-      if (e.key !== 'Tab' || !panelRef.current) return;
+      if (e.key !== 'Tab') return;
       const nodes = Array.from(panelRef.current.querySelectorAll(FOCUSABLE)).filter((n) => n.offsetParent !== null);
       if (nodes.length === 0) {
         e.preventDefault();
@@ -61,12 +83,13 @@ export default function Modal({
     document.addEventListener('keydown', onKey);
     return () => {
       document.removeEventListener('keydown', onKey);
+      openDialogs.splice(openDialogs.indexOf(dialog), 1);
       document.body.style.overflow = prevOverflow;
       if (openerRef.current && typeof openerRef.current.focus === 'function') {
         openerRef.current.focus({ preventScroll: true });
       }
     };
-  }, [open, onClose, initialFocusRef]);
+  }, [open, initialFocusRef]);
 
   if (!open) return null;
 
@@ -89,7 +112,7 @@ export default function Modal({
         role="dialog"
         aria-modal="true"
         aria-labelledby={title ? titleId : undefined}
-        aria-describedby={description ? descId : undefined}
+        aria-describedby={describedBy || (description ? descId : undefined)}
         tabIndex={-1}
         className={`bg-surface text-ink border border-border-strong rounded-xl shadow-raised w-full ${sizes[size] || sizes.md} max-h-[90vh] flex flex-col outline-none`}
       >
@@ -114,7 +137,7 @@ export default function Modal({
             )}
           </div>
         )}
-        <div className="px-6 py-4 overflow-y-auto flex-1">{children}</div>
+        <div ref={bodyRef} className="px-6 py-4 overflow-y-auto flex-1">{children}</div>
         {footer && <div className="px-6 py-4 border-t border-border flex flex-wrap items-center justify-end gap-2">{footer}</div>}
       </div>
     </div>

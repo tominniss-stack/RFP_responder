@@ -304,10 +304,6 @@ export function applyBranding(branding, isDark = false) {
   rootStyle.setProperty('--radius-card', radius.card);
   rootStyle.setProperty('--radius-control', radius.control);
 
-  const name = (branding.agency_name || DEFAULT_AGENCY_NAME).trim();
-  const tagline = (branding.product_tagline || DEFAULT_PRODUCT_TAGLINE).trim();
-  document.title = `${name} — ${tagline}`;
-
   // Dynamic favicon synced to uploaded brand logo (reverts cleanly when unset)
   try {
     let iconLink = document.querySelector("link[rel='icon']");

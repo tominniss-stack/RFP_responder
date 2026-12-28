@@ -55,3 +55,9 @@ export function insertMarkdownAtCursor(current, syntaxType, selStart, selEnd) {
 export function sortSections(sections = []) {
   return [...sections].sort((a, b) => (a.sort_order || 0) - (b.sort_order || 0));
 }
+
+/** The built-in sample engine wrote this text (no AI model was connected) and nobody has replaced it. Prices come from the rate card, so they are real. */
+export function isSampleText(section) {
+  if (section.draft_engine !== 'mock' || section.classification === 'pricing') return false;
+  return Boolean(section.draft_content) && (!section.final_content || section.final_content === section.draft_content);
+}

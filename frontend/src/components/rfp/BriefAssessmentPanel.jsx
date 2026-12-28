@@ -1,5 +1,6 @@
 import React, { useState, useEffect, useCallback } from 'react';
 import { ArrowRight, ClipboardCheck, Loader2, RefreshCw } from 'lucide-react';
+import ScrollRegion from '../ScrollRegion';
 import { api } from '../../services/api';
 import { EngineBadge } from '../Badge';
 import { useToast } from '../Toast';
@@ -295,7 +296,7 @@ export default function BriefAssessmentPanel({ rfp, canRun = true, onJump }) {
 
                       {/* Criterion-by-criterion checklist (AI rubric mode) */}
                       {sec.criteria?.length > 0 && (
-                        <div className="overflow-x-auto">
+                        <ScrollRegion label={`Scoring criteria for ${sec.heading}`}>
                           <table className="w-full text-left text-xs border-collapse">
                             <thead>
                               <tr className="border-b border-border text-ink-muted">
@@ -324,7 +325,7 @@ export default function BriefAssessmentPanel({ rfp, canRun = true, onJump }) {
                               })}
                             </tbody>
                           </table>
-                        </div>
+                        </ScrollRegion>
                       )}
 
                       {(sec.strengths?.length > 0 || sec.gaps?.length > 0) && (

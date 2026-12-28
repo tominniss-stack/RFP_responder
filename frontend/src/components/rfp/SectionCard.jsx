@@ -2,6 +2,8 @@ import React, { useEffect, useRef, useState } from 'react';
 import { AlertTriangle, ArrowDown, ArrowUp, Check, ChevronDown, Copy, Edit3, Loader2, MessageSquare, PenLine, RefreshCw, Trash2, X } from 'lucide-react';
 import { ClassificationBadge, ProvenanceBadge, EngineBadge, normalizeClassification } from '../Badge';
 import { MarkdownRenderer, MarkdownToolbar } from '../MarkdownRenderer';
+import { isSampleText } from './markdownInsert';
+import { onTabListKeyDown } from '../../utils/ui';
 
 const PRICING_RE = /(?:£\s*\d[\d,]*(?:\.\d{2})?|\bday rate:\s*£|\bhourly rate:\s*£|\bmonthly retainer:\s*£)/i;
 const NOTES_RE = /Commercial terms note:|Delivery instruction:|Context note:|Special requirement note:|Resolved requirement:/i;
@@ -68,6 +70,7 @@ function AnnotatedDraft({ draft, normCat }) {
 }
 
 export default function SectionCard({
+  canEdit = true,
   section,
   index,
   isFirst,
@@ -85,7 +88,11 @@ export default function SectionCard({
   const sectionNotes = notes.filter((n) => n.section_id === section.id);
   const sectionOpenQuestions = openQuestions.filter((q) => q.section_id === section.id && q.status === 'open');
   const activeSources = provenance ? provenance.map((p) => p.source) : detectProvenanceSources(section, notes);
-  const viewMode = ui.viewMode || 'draft';
+  const [writing, setWriting] = useState(false);
+  const hasDraft = Boolean(section.draft_content);
+  // Reviewers start on the text that will be sent. Without an AI draft there is only the final text to show.
+  const viewMode = hasDraft ? ui.viewMode || (!canEdit && section.final_content ? 'editor' : 'draft') : 'editor';
+  const usedEngine = section.draft_engine ? { engine: section.draft_engine, model: section.draft_model } : engine;
   const savedBaseline = section.final_content || section.draft_content || '';
   const editorValue = ui.editorContent !== undefined ? ui.editorContent : savedBaseline;
   const isDirty = editorValue !== savedBaseline;
@@ -131,14 +138,14 @@ export default function SectionCard({
     <article ref={innerRef} id={`section-${section.id}`} aria-labelledby={headingId} className="card scroll-mt-24 transition-shadow">
       <header className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b border-border pb-4 mb-4">
         <div className="flex items-center gap-2.5 min-w-0">
-          <div className="inline-flex items-center border border-border-strong rounded overflow-hidden">
+          {canEdit && <div className="inline-flex items-center border border-border-strong rounded overflow-hidden">
             <button type="button" onClick={() => actions.move(section.id, 'up')} disabled={isFirst} className="btn-icon rounded-none min-w-[28px] min-h-[28px] p-1.5 disabled:opacity-30" aria-label={`Move section ${section.heading} up`}>
               <ArrowUp className="w-4 h-4" aria-hidden="true" />
             </button>
             <button type="button" onClick={() => actions.move(section.id, 'down')} disabled={isLast} className="btn-icon rounded-none min-w-[28px] min-h-[28px] p-1.5 border-l border-border-strong disabled:opacity-30" aria-label={`Move section ${section.heading} down`}>
               <ArrowDown className="w-4 h-4" aria-hidden="true" />
             </button>
-          </div>
+          </div>}
           <span className="font-mono text-xs font-bold text-ink-muted bg-surface-raised px-2 py-1 rounded">#{section.sort_order || index + 1}</span>
           <h3 id={headingId} className="text-base sm:text-lg font-bold text-ink truncate">
             {section.heading || `Section ${index + 1}`}
@@ -150,7 +157,7 @@ export default function SectionCard({
             <label htmlFor={`status-${section.id}`} className="sr-only">
               Status for {section.heading}
             </label>
-            <select id={`status-${section.id}`} value={section.status || 'pending'} disabled={busy.saving} onChange={(e) => actions.changeStatus(section.id, e.target.value)} className="input-field w-auto text-xs font-semibold py-1 pr-7 appearance-none">
+            <select id={`status-${section.id}`} value={section.status || 'pending'} disabled={!canEdit || busy.saving} onChange={(e) => actions.changeStatus(section.id, e.target.value)} className="input-field w-auto text-xs font-semibold py-1 pr-7 appearance-none">
               <option value="pending">Pending</option>
               <option value="drafted">Drafted</option>
               <option value="resolved">Resolved</option>
@@ -160,7 +167,7 @@ export default function SectionCard({
 
           <ClassificationBadge classification={section.classification} />
 
-          <div className="relative inline-flex items-center">
+          {canEdit && <div className="relative inline-flex items-center">
             <label htmlFor={`class-${section.id}`} className="sr-only">
               Classification for {section.heading}
             </label>
@@ -172,13 +179,14 @@ export default function SectionCard({
               <option value="compliance_admin">Compliance / admin</option>
             </select>
             <ChevronDown className="w-3.5 h-3.5 text-ink-muted absolute right-2 pointer-events-none" aria-hidden="true" />
-          </div>
+          </div>}
 
-          <button type="button" onClick={() => actions.toggleNotes(section.id)} aria-expanded={ui.notesExpanded} aria-controls={`notes-${section.id}`} className={`chip ${sectionNotes.length > 0 ? 'chip-solid' : 'chip-neutral'} hover:opacity-90`}>
+          <button type="button" onClick={() => actions.toggleNotes(section.id)} aria-expanded={ui.notesExpanded} aria-controls={ui.notesExpanded ? `notes-${section.id}` : undefined} className={`chip ${sectionNotes.length > 0 ? 'chip-solid' : 'chip-neutral'} hover:opacity-90`}>
             <MessageSquare className="w-3 h-3" aria-hidden="true" />
             <span>Notes ({sectionNotes.length})</span>
           </button>
 
+          {canEdit && <>
           <button type="button" onClick={() => actions.generate(section.id)} disabled={busy.drafting} className={`${section.draft_content ? 'btn-secondary' : 'btn-primary'} text-xs py-1`}>
             {busy.drafting ? <Loader2 className="w-3 h-3 animate-spin" aria-hidden="true" /> : section.draft_content ? <RefreshCw className="w-3 h-3" aria-hidden="true" /> : <PenLine className="w-3 h-3" aria-hidden="true" />}
             <span>{busy.drafting ? 'Drafting…' : section.draft_content ? 'Regenerate' : 'Generate draft'}</span>
@@ -191,6 +199,7 @@ export default function SectionCard({
           <button type="button" onClick={() => actions.remove(section.id, section.heading)} disabled={busy.deleting} className="btn-icon hover:text-danger" aria-label={`Delete section ${section.heading}`}>
             {busy.deleting ? <Loader2 className="w-3.5 h-3.5 animate-spin" aria-hidden="true" /> : <Trash2 className="w-3.5 h-3.5" aria-hidden="true" />}
           </button>
+          </>}
         </div>
       </header>
 
@@ -234,15 +243,16 @@ export default function SectionCard({
               {sectionNotes.map((n) => (
                 <li key={n.id} className="py-2 text-sm text-ink flex items-center justify-between gap-2">
                   <span>{n.raw_content}</span>
-                  <button type="button" onClick={() => actions.deleteNote(n.id)} className="btn-icon p-1 hover:text-danger flex-shrink-0" aria-label="Delete note">
+                  {canEdit && <button type="button" onClick={() => actions.deleteNote(n.id)} className="btn-icon p-1 hover:text-danger flex-shrink-0" aria-label={`Delete note: ${n.raw_content.slice(0, 60)}`}>
                     <Trash2 className="w-3.5 h-3.5" aria-hidden="true" />
-                  </button>
+                  </button>}
                 </li>
               ))}
             </ul>
           ) : (
             <p className="help-text italic mb-3">No section-specific guidance yet.</p>
           )}
+          {canEdit && <>
           <label htmlFor={`note-input-${section.id}`} className="sr-only">
             New note for {section.heading}
           </label>
@@ -252,6 +262,7 @@ export default function SectionCard({
               {busy.savingNote ? 'Saving…' : 'Save note'}
             </button>
           </div>
+          </>}
         </div>
       )}
 
@@ -264,6 +275,7 @@ export default function SectionCard({
           {sectionOpenQuestions.map((q) => (
             <div key={q.id} className="space-y-2 mt-2">
               <blockquote className="text-sm font-medium text-ink">{q.question}</blockquote>
+              {canEdit && <>
               <label htmlFor={`inline-res-${q.id}`} className="sr-only">
                 Resolution for question {q.id}
               </label>
@@ -274,41 +286,59 @@ export default function SectionCard({
                   <span>{busy.resolving[q.id] ? 'Regenerating…' : 'Resolve & regenerate'}</span>
                 </button>
               </div>
+              </>}
             </div>
           ))}
         </div>
       )}
 
-      {section.draft_content ? (
+      {hasDraft || section.final_content || writing ? (
         <div className="border-t border-border pt-4">
+          {isSampleText(section) && (
+            <p className="mb-3 border-l-2 border-warning pl-3 py-1 text-xs text-ink">
+              <strong>Sample text, not a real draft.</strong> No AI model was connected, so the facts and figures below are made up. Replace them before you use this section.
+            </p>
+          )}
           <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 mb-3">
             <div className="flex flex-wrap items-center gap-1.5">
-              <span className="field-label mb-0 mr-1">Provenance</span>
-              {activeSources.map((source) => (
-                <ProvenanceBadge key={source} source={source} />
-              ))}
-              {engine && <EngineBadge engine={engine.engine} model={engine.model} />}
+              {hasDraft ? (
+                <>
+                  <span className="field-label mb-0 mr-1">Provenance</span>
+                  {activeSources.map((source) => (
+                    <ProvenanceBadge key={source} source={source} />
+                  ))}
+                  {usedEngine && <EngineBadge engine={usedEngine.engine} model={usedEngine.model} />}
+                </>
+              ) : (
+                <span className="field-label mb-0">Written by hand</span>
+              )}
             </div>
-            <div role="tablist" aria-label="Draft view" className="inline-flex rounded-md border border-border-strong p-0.5 bg-surface-raised">
-              <button type="button" role="tab" aria-selected={viewMode === 'draft'} onClick={() => actions.setViewMode(section.id, 'draft')} className={`px-3 py-1 text-xs font-semibold rounded ${viewMode === 'draft' ? 'bg-accent text-accent-ink' : 'text-ink-muted hover:text-ink'}`}>
+            {hasDraft && <div role="tablist" aria-label={`Draft view for ${section.heading}`} onKeyDown={onTabListKeyDown} className="inline-flex rounded-md border border-border-strong p-0.5 bg-surface-raised">
+              <button type="button" role="tab" aria-selected={viewMode === 'draft'} tabIndex={viewMode === 'draft' ? 0 : -1} onClick={() => actions.setViewMode(section.id, 'draft')} className={`px-3 py-1 text-xs font-semibold rounded ${viewMode === 'draft' ? 'bg-accent text-accent-ink' : 'text-ink-muted hover:text-ink'}`}>
                 Draft & provenance
               </button>
-              <button type="button" role="tab" aria-selected={viewMode === 'editor'} onClick={() => actions.setViewMode(section.id, 'editor')} className={`px-3 py-1 text-xs font-semibold rounded ${viewMode === 'editor' ? 'bg-accent text-accent-ink' : 'text-ink-muted hover:text-ink'}`}>
-                Editor{section.final_content ? ' · final' : ''}
+              <button type="button" role="tab" aria-selected={viewMode === 'editor'} tabIndex={viewMode === 'editor' ? 0 : -1} onClick={() => actions.setViewMode(section.id, 'editor')} className={`px-3 py-1 text-xs font-semibold rounded ${viewMode === 'editor' ? 'bg-accent text-accent-ink' : 'text-ink-muted hover:text-ink'}`}>
+                {canEdit ? `Editor${section.final_content ? ' · final' : ''}` : 'Final text'}
               </button>
-            </div>
+            </div>}
           </div>
 
           {viewMode === 'draft' ? (
             <div className="space-y-3">
               <AnnotatedDraft draft={section.draft_content} normCat={normCat} />
-              <div className="flex justify-end">
+              {canEdit && <div className="flex justify-end">
                 <button type="button" onClick={() => actions.startEditing(section)} className="btn-ghost text-xs">
                   <Edit3 className="w-3.5 h-3.5" aria-hidden="true" />
                   <span>Edit final version</span>
                 </button>
-              </div>
+              </div>}
             </div>
+          ) : !canEdit ? (
+            section.final_content ? (
+              <MarkdownRenderer content={section.final_content} />
+            ) : (
+              <p className="help-text">No final text saved yet. The draft is what will be sent.</p>
+            )
           ) : (
             <div className="space-y-3">
               <div className="flex flex-wrap items-center justify-between gap-2 help-text">
@@ -362,10 +392,14 @@ export default function SectionCard({
                 </>
               )}
               <div className="flex flex-wrap items-center justify-between gap-2">
-                <button type="button" onClick={() => actions.setEditorContent(section.id, section.draft_content)} className="btn-ghost text-xs">
-                  <Copy className="w-3.5 h-3.5" aria-hidden="true" />
-                  <span>Reset to AI draft</span>
-                </button>
+                {hasDraft ? (
+                  <button type="button" onClick={() => actions.setEditorContent(section.id, section.draft_content)} className="btn-ghost text-xs">
+                    <Copy className="w-3.5 h-3.5" aria-hidden="true" />
+                    <span>Reset to AI draft</span>
+                  </button>
+                ) : (
+                  <span />
+                )}
                 <button type="button" onClick={() => actions.saveFinal(section.id)} disabled={busy.savingEditor} className="btn-dark text-xs">
                   {busy.savingEditor ? <Loader2 className="w-3.5 h-3.5 animate-spin" aria-hidden="true" /> : <Check className="w-3.5 h-3.5" aria-hidden="true" />}
                   <span>{busy.savingEditor ? 'Saving…' : 'Save final response'}</span>
@@ -376,11 +410,17 @@ export default function SectionCard({
         </div>
       ) : (
         <div className="border-t border-border pt-4 flex flex-col sm:flex-row items-center justify-between gap-3">
-          <p className="help-text">No draft generated for this section yet.</p>
+          <p className="help-text">No draft for this section yet.</p>
+          {canEdit && <div className="flex flex-wrap items-center gap-2">
+          <button type="button" onClick={() => setWriting(true)} disabled={busy.drafting} className="btn-secondary text-xs">
+            <Edit3 className="w-3.5 h-3.5" aria-hidden="true" />
+            <span>Write it myself</span>
+          </button>
           <button type="button" onClick={() => actions.generate(section.id)} disabled={busy.drafting} className="btn-primary text-xs">
             {busy.drafting ? <Loader2 className="w-3.5 h-3.5 animate-spin" aria-hidden="true" /> : <PenLine className="w-3.5 h-3.5" aria-hidden="true" />}
             <span>{busy.drafting ? 'Synthesising context…' : 'Generate first draft'}</span>
           </button>
+          </div>}
         </div>
       )}
     </article>

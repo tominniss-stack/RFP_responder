@@ -8,6 +8,7 @@ export function EditDetailsModal({ open, onClose, form, onChange, saving, onSubm
       open={open}
       onClose={onClose}
       title="Edit RFP details"
+      closeOnScrim={false}
       footer={
         <>
           <button type="button" onClick={onClose} className="btn-secondary">
@@ -36,7 +37,7 @@ export function EditDetailsModal({ open, onClose, form, onChange, saving, onSubm
               <span className="absolute left-3 top-1/2 -translate-y-1/2 text-ink-muted text-sm" aria-hidden="true">
                 £
               </span>
-              <input id="ed-value" type="number" step="100" value={form.value} onChange={(e) => onChange({ value: e.target.value })} placeholder="25000" className="input-field pl-8 font-mono" />
+              <input id="ed-value" type="number" min="0" step="any" value={form.value} onChange={(e) => onChange({ value: e.target.value })} placeholder="25000" className="input-field pl-8 font-mono" />
             </div>
           </div>
           <div>
@@ -116,6 +117,7 @@ export function AddSectionModal({ open, onClose, form, onChange, saving, onSubmi
       open={open}
       onClose={onClose}
       title="Add custom section"
+      closeOnScrim={false}
       size="sm"
       footer={
         <>

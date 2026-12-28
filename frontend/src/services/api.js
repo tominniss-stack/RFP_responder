@@ -7,6 +7,13 @@
 
 const API_BASE = (import.meta.env?.VITE_API_BASE_URL || '/api').replace(/\/$/, '');
 
+/** Fired when the server says nobody is signed in any more, so the app can show the sign-in form. */
+export const SIGNED_OUT_EVENT = 'rfp:signed-out';
+
+function reportIfSignedOut(status, endpoint) {
+  if (status === 401 && !endpoint.startsWith('/auth/')) window.dispatchEvent(new Event(SIGNED_OUT_EVENT));
+}
+
 // The API sends either a sentence or a list of { loc, msg } field problems.
 function describeDetail(detail) {
   if (typeof detail === 'string') return detail;
@@ -58,6 +65,7 @@ async function request(endpoint, options = {}) {
     }
 
     if (!response.ok) {
+      reportIfSignedOut(response.status, endpoint);
       const errorMsg = (data && data.detail) 
         ? describeDetail(data.detail)
         : (data && data.message ? data.message : `HTTP error ${response.status}: ${response.statusText}`);
@@ -221,6 +229,7 @@ export const api = {
       credentials: 'include',
     });
     if (!response.ok) {
+      reportIfSignedOut(response.status, '/rfps');
       let msg = `Download failed (HTTP ${response.status})`;
       try {
         const data = await response.json();

@@ -1,4 +1,5 @@
 import React from 'react';
+import ScrollRegion from './ScrollRegion';
 import { Bold, Italic, Quote, Table as TableIcon, Eye, Code } from 'lucide-react';
 
 /** Parses markdown inline styles (bold, italic, code) */
@@ -46,7 +47,7 @@ function renderInline(text) {
 }
 
 /** Rich Markdown renderer: headings, bold, italics, code, blockquotes, lists, tables */
-export function MarkdownRenderer({ content, className = '' }) {
+export function MarkdownRenderer({ content, className = '', baseLevel = 4 }) {
   if (!content) {
     return <p className="text-ink-muted italic text-sm">No content drafted yet.</p>;
   }
@@ -57,6 +58,9 @@ export function MarkdownRenderer({ content, className = '' }) {
   let blockquoteBuffer = [];
   let listBuffer = [];
   let elKey = 0;
+
+  // A "# Heading" in the text sits below the headings of the page around it.
+  const [Heading1, Heading2, Heading3, Heading4] = [0, 1, 2, 3].map((n) => `h${Math.min(6, baseLevel + n)}`);
 
   function flushTable() {
     if (tableBuffer.length === 0) return;
@@ -73,7 +77,7 @@ export function MarkdownRenderer({ content, className = '' }) {
       const bodyRows = hasDivider ? rows.slice(2) : rows.slice(1);
 
       elements.push(
-        <div key={`table-${elKey++}`} className="my-4 overflow-x-auto border border-border-strong rounded-lg">
+        <ScrollRegion key={`table-${elKey++}`} label={`Table: ${headerRow.filter(Boolean).join(', ')}`} className="my-4 border border-border-strong rounded-lg">
           <table className="w-full text-left text-sm border-collapse">
             <thead className="bg-surface-raised border-b border-border-strong text-xs uppercase font-bold text-ink">
               <tr>
@@ -96,7 +100,7 @@ export function MarkdownRenderer({ content, className = '' }) {
               ))}
             </tbody>
           </table>
-        </div>
+        </ScrollRegion>
       );
     }
     tableBuffer = [];
@@ -159,35 +163,40 @@ export function MarkdownRenderer({ content, className = '' }) {
 
     if (!trimmed) continue;
 
+    if (/^(-{3,}|\*{3,}|_{3,})$/.test(trimmed)) {
+      elements.push(<hr key={`hr-${elKey++}`} className="my-4 border-border" />);
+      continue;
+    }
+
     if (trimmed.startsWith('#### ')) {
       elements.push(
-        <h4 key={`h4-${elKey++}`} className="text-base font-bold text-ink mt-4 mb-1.5 tracking-tight">
+        <Heading4 key={`h4-${elKey++}`} className="text-base font-bold text-ink mt-4 mb-1.5 tracking-tight">
           {renderInline(trimmed.replace(/^####\s+/, ''))}
-        </h4>
+        </Heading4>
       );
       continue;
     }
     if (trimmed.startsWith('### ')) {
       elements.push(
-        <h3 key={`h3-${elKey++}`} className="text-lg font-bold text-ink mt-5 mb-2 tracking-tight">
+        <Heading3 key={`h3-${elKey++}`} className="text-lg font-bold text-ink mt-5 mb-2 tracking-tight">
           {renderInline(trimmed.replace(/^###\s+/, ''))}
-        </h3>
+        </Heading3>
       );
       continue;
     }
     if (trimmed.startsWith('## ')) {
       elements.push(
-        <h2 key={`h2-${elKey++}`} className="text-xl font-bold text-ink mt-6 mb-2.5 border-b border-border pb-1 tracking-tight">
+        <Heading2 key={`h2-${elKey++}`} className="text-xl font-bold text-ink mt-6 mb-2.5 border-b border-border pb-1 tracking-tight">
           {renderInline(trimmed.replace(/^##\s+/, ''))}
-        </h2>
+        </Heading2>
       );
       continue;
     }
     if (trimmed.startsWith('# ')) {
       elements.push(
-        <h1 key={`h1-${elKey++}`} className="text-2xl font-bold text-ink mt-6 mb-3 tracking-tight">
+        <Heading1 key={`h1-${elKey++}`} className="text-2xl font-bold text-ink mt-6 mb-3 tracking-tight">
           {renderInline(trimmed.replace(/^#\s+/, ''))}
-        </h1>
+        </Heading1>
       );
       continue;
     }

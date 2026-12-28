@@ -4,7 +4,7 @@ import { MarkdownRenderer, MarkdownToolbar } from '../MarkdownRenderer';
 import { api } from '../../services/api';
 import Logo from '../Logo';
 import { DEFAULT_AGENCY_NAME } from '../../utils/branding';
-import { sortSections } from './markdownInsert';
+import { isSampleText, sortSections } from './markdownInsert';
 
 function formatSectionHeading(idx, rawHeading) {
   const heading = String(rawHeading || `Section ${idx}`).trim();
@@ -24,10 +24,11 @@ function formatUkDate(raw, fallback = 'TBD') {
   return d.toLocaleDateString('en-GB', { day: 'numeric', month: 'short', year: 'numeric' });
 }
 
-export default function FullDocumentView({ rfp, sections, branding = {}, isDark = false, readiness = null, onSyncPricing, syncingPricing = false, copied, onCopy, onExport, onDownloadDocx, onDownloadPdf, downloadingFormat = null, exporting, inline, onStartInline, onInlineChange, onInlineInsert, onInlineSave, onInlineCancel, inlinePreview, onToggleInlinePreview }) {
+export default function FullDocumentView({ canEdit = true, rfp, sections, branding = {}, isDark = false, readiness = null, onSyncPricing, syncingPricing = false, copied, onCopy, onExport, onDownloadDocx, onDownloadPdf, downloadingFormat = null, exporting, inline, onStartInline, onInlineChange, onInlineInsert, onInlineSave, onInlineCancel, inlinePreview, onToggleInlinePreview }) {
   const sorted = sortSections(sections);
   const [draftWatermark, setDraftWatermark] = useState(rfp?.approval_status !== 'approved');
   const [stripMarkers, setStripMarkers] = useState(false);
+  const sampleCount = sections.filter(isSampleText).length;
   const wordCount = sections.reduce((acc, s) => acc + (s.final_content || s.draft_content || '').split(/\s+/).filter(Boolean).length, 0);
   const agencyName = branding.agency_name || DEFAULT_AGENCY_NAME;
   const coverSubtitle = branding.doc_cover_subtitle || 'Proposal response';
@@ -88,10 +89,10 @@ export default function FullDocumentView({ rfp, sections, branding = {}, isDark 
             <Download className="w-3.5 h-3.5" aria-hidden="true" />
             <span>{downloadingFormat === 'pdf' ? 'Preparing…' : 'Download PDF'}</span>
           </button>
-          <button type="button" onClick={onExport} disabled={exporting || sections.length === 0} className="btn-primary text-xs">
+          {canEdit && <button type="button" onClick={onExport} disabled={exporting || sections.length === 0} className="btn-primary text-xs">
             <ArrowUpRight className="w-3.5 h-3.5" aria-hidden="true" />
             <span>Export to Google Doc</span>
-          </button>
+          </button>}
         </div>
       </div>
 
@@ -116,6 +117,15 @@ export default function FullDocumentView({ rfp, sections, branding = {}, isDark 
         </label>
       </div>
 
+      {sampleCount > 0 && (
+        <div role="alert" className="border-l-2 border-warning pl-4 py-2 text-xs max-w-4xl mx-auto print:hidden space-y-0.5">
+          <p className="font-semibold text-ink">
+            {sampleCount} section{sampleCount === 1 ? ' is' : 's are'} sample text, not a real draft
+          </p>
+          <p className="text-ink-muted">No AI model was connected when {sampleCount === 1 ? 'it was' : 'they were'} generated, so the facts and figures are made up. Replace {sampleCount === 1 ? 'it' : 'them'} before you send this.</p>
+        </div>
+      )}
+
       {readiness?.expired_accreditations?.length > 0 && (
         <div role="alert" className="border-l-2 border-warning pl-4 py-2 text-xs max-w-4xl mx-auto print:hidden space-y-0.5">
           <p className="font-semibold text-ink">Expired KB accreditation{readiness.expired_accreditations.length === 1 ? '' : 's'} detected</p>
@@ -134,7 +144,7 @@ export default function FullDocumentView({ rfp, sections, branding = {}, isDark 
               ({readiness.vat_mode === 'uk_20' ? 'inc-VAT' : 'ex-VAT'}). Insert it before sending to avoid quoting stale master rates.
             </p>
           </div>
-          {onSyncPricing && (
+          {canEdit && onSyncPricing && (
             <button type="button" onClick={onSyncPricing} disabled={syncingPricing} className="btn-secondary text-xs flex-shrink-0">
               {syncingPricing ? 'Updating…' : 'Update pricing section'}
             </button>
@@ -150,7 +160,7 @@ export default function FullDocumentView({ rfp, sections, branding = {}, isDark 
               {showTagline ? `${agencyName} · ${coverSubtitle}` : agencyName}
             </p>
           </div>
-          <h1 className="text-3xl sm:text-4xl font-black text-ink tracking-tight mb-4">{rfp.client_name}</h1>
+          <h2 className="text-3xl sm:text-4xl font-black text-ink tracking-tight mb-4">{rfp.client_name}</h2>
           <p className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-ink-muted">
             <span>
               <strong className="text-ink">Deadline:</strong> {formatUkDate(rfp.deadline)}
@@ -176,11 +186,11 @@ export default function FullDocumentView({ rfp, sections, branding = {}, isDark 
             return (
               <section key={sec.id || idx} className="space-y-3 pb-8 border-b border-border last:border-b-0" aria-labelledby={`doc-sec-${sec.id}`}>
                 <div className="flex items-center justify-between gap-3">
-                  <h2 id={`doc-sec-${sec.id}`} className="text-xl font-bold text-ink flex items-baseline gap-2">
+                  <h3 id={`doc-sec-${sec.id}`} className="text-xl font-bold text-ink flex items-baseline gap-2">
                     {prefix && <span className="text-xs font-mono font-bold text-ink-muted">{prefix}.</span>}
                     {title}
-                  </h2>
-                  {!isEditing && (
+                  </h3>
+                  {canEdit && !isEditing && (
                     <button type="button" onClick={() => onStartInline(sec)} className="btn-secondary text-xs px-2.5 py-1 print:hidden" aria-label={`Edit section ${sec.heading}`}>
                       <Edit2 className="w-3 h-3" aria-hidden="true" />
                       <span>Edit</span>

@@ -102,6 +102,10 @@ service-account*.json
 .env
 .env.*
 !.env.example
+
+# Backup archives hold client bids and password hashes
+/backups/
+rfp-backup-*.tar.gz
 *.pem
 *.key
 

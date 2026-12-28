@@ -12,6 +12,7 @@ export default function Navbar({
   onToggleDark,
   branding = {},
   authUser = null,
+  canEdit = true,
   onSignOut,
 }) {
   const [mobileOpen, setMobileOpen] = useState(false);
@@ -21,7 +22,7 @@ export default function Navbar({
     { id: 'new-rfp', label: 'New RFP', icon: PlusCircle, href: '#/new-rfp' },
     { id: 'kb', label: 'Knowledge Base', icon: BookOpen, href: '#/kb' },
     { id: 'settings', label: 'Settings', icon: SettingsIcon, href: '#/settings' },
-  ];
+  ].filter((item) => canEdit || item.id !== 'new-rfp');
 
   const agencyName = branding.agency_name || DEFAULT_AGENCY_NAME;
   const tagline = branding.product_tagline || DEFAULT_PRODUCT_TAGLINE;
@@ -165,6 +166,21 @@ export default function Navbar({
             </span>
             {mockExportActive && <span>Dry-run export</span>}
           </div>
+          {authUser && onSignOut && (
+            <div className="sm:hidden border-t border-border px-3 pt-2 pb-1 flex items-center justify-between gap-3 text-xs text-ink-muted">
+              <span className="truncate">{authUser.email}</span>
+              <button
+                type="button"
+                onClick={() => {
+                  setMobileOpen(false);
+                  onSignOut();
+                }}
+                className="btn-ghost text-xs flex-shrink-0"
+              >
+                Sign out
+              </button>
+            </div>
+          )}
         </nav>
       )}
     </header>

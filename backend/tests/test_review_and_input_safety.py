@@ -412,5 +412,76 @@ class TestDeploymentsFailClosed(_AppTest):
         self.assertIn(".env", (ROOT / "frontend" / ".dockerignore").read_text().split())
 
 
+class TestInterfaceAuditFixes(_AppTest):
+    def _bid_with_section(self):
+        rid = self.client.post("/api/rfps", json={"client_name": "Audit Client"}).json()["id"]
+        section = {"heading": "About you", "original_text": "Tell us about your agency.", "classification": "boilerplate"}
+        return rid, self.client.post(f"/api/rfps/{rid}/sections", json=section).json()["id"]
+
+    def test_sample_drafts_stay_labelled_until_replaced(self):
+        rid, sid = self._bid_with_section()
+        url = f"/api/rfps/{rid}/sections/{sid}"
+        with patch.dict(os.environ, {"MOCK_LLM": "1"}):
+            self.assertEqual(self.client.post(f"{url}/generate").status_code, 200)
+
+        def state():
+            readiness = self.client.get(f"/api/rfps/{rid}/export/readiness").json()
+            return self.bid(rid)["sections"][0]["draft_engine"], readiness["sample_text_count"]
+
+        self.assertEqual(state(), ("mock", 1))
+        self.client.put(url, json={"final_content": "Our own words."})
+        self.assertEqual(state(), ("mock", 0))
+        self.client.put(url, json={"final_content": "", "draft_content": "Typed by a person."})
+        self.assertEqual(state(), ("", 0))
+
+    def test_older_databases_gain_the_draft_engine(self):
+        old = str(Path(self._tmp.name) / "old.db")
+        app_db.init_db(old)
+        conn = sqlite3.connect(old)
+        for column in ("draft_engine", "draft_model"):
+            conn.execute(f"ALTER TABLE rfp_sections DROP COLUMN {column};")
+        conn.commit()
+        conn.close()
+        app_db.init_db(old)
+        conn = sqlite3.connect(old)
+        columns = {row[1] for row in conn.execute("PRAGMA table_info(rfp_sections);")}
+        conn.close()
+        self.assertLessEqual({"draft_engine", "draft_model"}, columns)
+
+    def test_readiness_says_when_export_needs_approval(self):
+        rid, _ = self._bid_with_section()
+        url = f"/api/rfps/{rid}/export/readiness"
+        self.assertIs(self.client.get(url).json()["approval_required_for_export"], False)
+        with patch.dict(os.environ, {"REQUIRE_APPROVAL_TO_EXPORT": "1"}):
+            self.assertIs(self.client.get(url).json()["approval_required_for_export"], True)
+
+    def test_uploaded_document_keeps_its_details(self):
+        details = {"client_nameable": "false", "sector": "Health", "key_metrics": "+40%", "accreditation_expiry": "2030-01-31"}
+        upload = {"files": {"file": ("secret.txt", b"We rebuilt their patient portal.", "text/plain")}}
+        res = self.client.post("/api/kb/upload", data={"title": "Secret client", "type": "case_study", **details}, **upload)
+        self.assertEqual(res.status_code, 201, res.text)
+        doc = self.client.get(f"/api/kb/{res.json()['id']}").json()
+        self.assertEqual({k: doc[k] for k in details}, {**details, "client_nameable": False})
+        res = self.client.post("/api/kb/upload", data={"title": "x", "sector": "s" * 121}, **upload)
+        self.assertEqual(res.status_code, 422)
+
+    def test_exports_do_not_print_rules_as_dashes(self):
+        from docx import Document
+        from app.services.docx_export import _append_markdown_to_doc
+        from app.services.export import _parse_markdown_body
+
+        doc = Document()
+        _append_markdown_to_doc(doc, "Before\n\n---\n\nAfter")
+        self.assertEqual([p.text for p in doc.paragraphs], ["Before", "", "After"])
+        self.assertIn("w:pBdr", doc.paragraphs[1]._p.xml)
+        self.assertEqual(_parse_markdown_body("Before\n---\nAfter", 1)[0].split(), ["Before", "After"])
+
+    def test_uptime_monitors_may_use_head(self):
+        self.assertEqual(self.client.head("/api/health").status_code, 200)
+
+    def test_browsers_do_not_store_bid_data(self):
+        self.assertEqual(self.client.get("/api/rfps").headers["cache-control"], "no-store")
+
+
 if __name__ == "__main__":
     unittest.main()

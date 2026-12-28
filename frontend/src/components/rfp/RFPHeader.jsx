@@ -2,7 +2,7 @@ import React from 'react';
 import { Edit3, FileText, Loader2, PenLine, Layers } from 'lucide-react';
 import { StatusBadge, DeadlineBadge, BudgetTypeBadge, formatGBP } from '../Badge';
 
-export default function RFPHeader({ rfp, sectionCount, busy, onEditDetails, onExport, onGenerateAll, onClassify, batchProgress }) {
+export default function RFPHeader({ rfp, sectionCount, busy, onEditDetails, onExport, onGenerateAll, onClassify, batchProgress, canEdit = true }) {
   const { isExporting, isClassifying, batchGenerating } = busy;
   const anyBusy = isExporting || isClassifying || batchGenerating;
 
@@ -13,10 +13,12 @@ export default function RFPHeader({ rfp, sectionCount, busy, onEditDetails, onEx
           <div className="flex flex-wrap items-center gap-3 mb-1">
             <h1 className="text-2xl sm:text-3xl font-bold text-ink tracking-tight">{rfp.client_name}</h1>
             <StatusBadge status={rfp.status || 'draft'} />
-            <button type="button" onClick={onEditDetails} className="btn-ghost text-xs border border-border-strong">
-              <Edit3 className="w-3 h-3" aria-hidden="true" />
-              <span>Edit details</span>
-            </button>
+            {canEdit && (
+              <button type="button" onClick={onEditDetails} className="btn-ghost text-xs border border-border-strong">
+                <Edit3 className="w-3 h-3" aria-hidden="true" />
+                <span>Edit details</span>
+              </button>
+            )}
           </div>
           <p className="text-xs text-ink-muted font-mono">
             RFP #{rfp.id} · Created {rfp.created_at ? new Date(rfp.created_at).toLocaleDateString('en-GB') : 'recently'}
@@ -25,7 +27,7 @@ export default function RFPHeader({ rfp, sectionCount, busy, onEditDetails, onEx
           </p>
         </div>
 
-        <div className="flex flex-wrap items-center gap-2">
+        {canEdit && <div className="flex flex-wrap items-center gap-2">
           <button type="button" onClick={onClassify} disabled={anyBusy || sectionCount === 0} className="btn-secondary">
             {isClassifying ? <Loader2 className="w-4 h-4 animate-spin" aria-hidden="true" /> : <Layers className="w-4 h-4" aria-hidden="true" />}
             <span>{isClassifying ? 'Classifying…' : 'Classify sections'}</span>
@@ -40,7 +42,7 @@ export default function RFPHeader({ rfp, sectionCount, busy, onEditDetails, onEx
             {isExporting ? <Loader2 className="w-4 h-4 animate-spin" aria-hidden="true" /> : <FileText className="w-4 h-4" aria-hidden="true" />}
             <span>{isExporting ? 'Exporting…' : 'Export to Google Doc'}</span>
           </button>
-        </div>
+        </div>}
       </div>
 
       {batchGenerating && batchProgress && (

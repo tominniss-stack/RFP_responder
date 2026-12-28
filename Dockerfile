@@ -31,6 +31,7 @@ RUN pip install --no-cache-dir -r requirements.txt
 
 COPY backend/app ./app
 COPY backend/run.py ./run.py
+COPY scripts/backup.py ./scripts/backup.py
 COPY --from=frontend-build /build/frontend/dist ./static
 
 RUN addgroup --system appgroup && adduser --system --ingroup appgroup appuser \

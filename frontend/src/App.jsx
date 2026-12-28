@@ -1,19 +1,34 @@
-import React, { useState, useEffect, useCallback } from 'react';
+import React, { useState, useEffect, useCallback, useRef } from 'react';
 import Navbar from './components/Navbar';
 import MockExportBanner from './components/MockExportBanner';
 import AuthGate from './components/AuthGate';
 import ErrorBoundary from './components/ErrorBoundary';
 import { ToastProvider } from './components/Toast';
-import { ConfirmProvider } from './components/ConfirmDialog';
+import { ConfirmProvider, useConfirm } from './components/ConfirmDialog';
 import Settings from './pages/Settings';
 import RFPTracker from './pages/RFPTracker';
 import NewRFP from './pages/NewRFP';
 import RFPDetail from './pages/RFPDetail';
 import KnowledgeBase from './pages/KnowledgeBase';
-import { api } from './services/api';
+import { api, SIGNED_OUT_EVENT } from './services/api';
 import { DEFAULT_AGENCY_NAME, DEFAULT_PRODUCT_TAGLINE, applyBranding } from './utils/branding';
+import { hasUnsavedChanges } from './utils/unsaved';
 
 const THEME_KEY = 'rfp_theme';
+
+const PAGE_TITLES = {
+  tracker: 'RFP Tracker',
+  'new-rfp': 'New RFP',
+  'rfp-detail': 'RFP',
+  kb: 'Knowledge base',
+  settings: 'Settings',
+  setup: 'Branding settings',
+  voice: 'Brand voice settings',
+  template: 'Template settings',
+  services: 'Services',
+  pricing: 'Rate card',
+  security: 'Security settings',
+};
 
 function parseHash(hash) {
   const clean = hash.replace(/^#\/?/, '').trim();
@@ -33,17 +48,27 @@ function parseHash(hash) {
   return { route: 'tracker', params: {} };
 }
 
-/** The only place the theme is written: a single class on <html>. */
-function applyTheme(isDark) {
-  document.documentElement.classList.toggle('dark', isDark);
-  localStorage.setItem(THEME_KEY, isDark ? 'dark' : 'light');
+export default function App() {
+  return (
+    <ToastProvider>
+      <ConfirmProvider>
+        <Workspace />
+      </ConfirmProvider>
+    </ToastProvider>
+  );
 }
 
-export default function App() {
+function Workspace() {
+  const confirm = useConfirm();
   const [currentView, setCurrentView] = useState(() => parseHash(window.location.hash));
   const [apiConnected, setApiConnected] = useState(false);
   const [mockExportActive, setMockExportActive] = useState(true);
   const [authStatus, setAuthStatus] = useState(null);
+  const [authChecked, setAuthChecked] = useState(false);
+  // Set when a session ends mid-visit. The page stays mounted underneath, so typed text survives signing in again.
+  const [expiredStatus, setExpiredStatus] = useState(null);
+  const [pageLoads, setPageLoads] = useState(0);
+  const [bidTitle, setBidTitle] = useState('');
   const [branding, setBranding] = useState({
     agency_name: DEFAULT_AGENCY_NAME,
     product_tagline: DEFAULT_PRODUCT_TAGLINE,
@@ -57,7 +82,8 @@ export default function App() {
   });
 
   useEffect(() => {
-    applyTheme(isDark);
+    // The only place the theme is applied: a single class on <html>.
+    document.documentElement.classList.toggle('dark', isDark);
     applyBranding(branding, isDark);
   }, [isDark, branding]);
 
@@ -71,13 +97,65 @@ export default function App() {
     return () => mq.removeEventListener?.('change', onChange);
   }, []);
 
+  function handleToggleDark() {
+    const next = !isDark;
+    localStorage.setItem(THEME_KEY, next ? 'dark' : 'light');
+    setIsDark(next);
+  }
+
+  const shownHash = useRef(window.location.hash);
+
+  const showHash = useCallback((hash) => {
+    shownHash.current = hash;
+    if (window.location.hash !== hash) window.location.hash = hash;
+    setCurrentView(parseHash(hash));
+  }, []);
+
+  const mayLeavePage = useCallback(
+    async () =>
+      !hasUnsavedChanges() ||
+      confirm({
+        title: 'Leave with unsaved changes?',
+        message: 'Text on this page has not been saved. If you leave now, it will be lost.',
+        confirmLabel: 'Leave without saving',
+        cancelLabel: 'Stay on this page',
+        danger: true,
+      }),
+    [confirm]
+  );
+
+  // Links and the browser's back button change the address first, so put it back while asking.
   useEffect(() => {
-    function handleHashChange() {
-      setCurrentView(parseHash(window.location.hash));
+    async function handleHashChange() {
+      const target = window.location.hash;
+      if (target === shownHash.current) return;
+      if (hasUnsavedChanges()) {
+        window.history.pushState(null, '', shownHash.current || '#/');
+        if (!(await mayLeavePage())) return;
+      }
+      showHash(target);
     }
     window.addEventListener('hashchange', handleHashChange);
     return () => window.removeEventListener('hashchange', handleHashChange);
-  }, []);
+  }, [mayLeavePage, showHash]);
+
+  // Screen readers start reading the new page, not wherever the old link was.
+  const firstView = useRef(true);
+  useEffect(() => {
+    if (firstView.current) {
+      firstView.current = false;
+      return;
+    }
+    document.getElementById('main-content')?.focus({ preventScroll: true });
+  }, [currentView.route, currentView.params.id]);
+
+  const signInStatus =
+    expiredStatus || (authStatus && authStatus.auth_mode !== 'disabled' && !authStatus.authenticated ? authStatus : null);
+
+  useEffect(() => {
+    const page = signInStatus ? 'Sign in' : (currentView.route === 'rfp-detail' && bidTitle) || PAGE_TITLES[currentView.route];
+    document.title = `${page} — ${(branding.agency_name || DEFAULT_AGENCY_NAME).trim()}`;
+  }, [signInStatus, currentView, bidTitle, branding.agency_name]);
 
   const checkHealth = useCallback(async () => {
     try {
@@ -99,10 +177,14 @@ export default function App() {
       const a = await api.getAuthStatus();
       setAuthStatus(a);
       if (a && a.auth_mode !== 'disabled' && !a.authenticated) {
+        setExpiredStatus((prev) => prev && a);
         return;
       }
+      setExpiredStatus(null);
     } catch {
       // Allow graceful fallback if backend is still starting
+    } finally {
+      setAuthChecked(true);
     }
     try {
       const s = await api.getSettings();
@@ -120,7 +202,32 @@ export default function App() {
     loadAppContext();
   }, []);
 
+  useEffect(() => {
+    let checking = false;
+    async function handleSignedOut() {
+      if (checking) return;
+      checking = true;
+      try {
+        const a = await api.getAuthStatus();
+        if (a && a.auth_mode !== 'disabled' && !a.authenticated) setExpiredStatus(a);
+      } catch {
+        // The page shows its own error
+      } finally {
+        checking = false;
+      }
+    }
+    window.addEventListener(SIGNED_OUT_EVENT, handleSignedOut);
+    return () => window.removeEventListener(SIGNED_OUT_EVENT, handleSignedOut);
+  }, []);
+
+  function handleAuthenticated() {
+    // Reload the page behind the form, unless that would throw away typed text.
+    if (!hasUnsavedChanges() && !document.querySelector('[role="dialog"]')) setPageLoads((n) => n + 1);
+    loadAppContext();
+  }
+
   async function handleSignOut() {
+    if (!(await mayLeavePage())) return;
     try {
       await api.logout();
     } catch {
@@ -129,14 +236,9 @@ export default function App() {
     loadAppContext();
   }
 
-  function navigate(route, params = {}) {
-    if (route === 'rfp-detail' || route === 'rfp') {
-      window.location.hash = `#/rfp/${params.id}`;
-      setCurrentView({ route: 'rfp-detail', params: { id: String(params.id) } });
-      return;
-    }
-    window.location.hash = route === 'tracker' ? '#/' : `#/${route}`;
-    setCurrentView({ route, params: {} });
+  async function navigate(route, params = {}, { saved = false } = {}) {
+    if (!saved && !(await mayLeavePage())) return;
+    showHash(route === 'rfp-detail' ? `#/rfp/${params.id}` : route === 'tracker' ? '#/' : `#/${route}`);
     window.scrollTo({ top: 0 });
   }
 
@@ -165,24 +267,47 @@ export default function App() {
         ? 'settings'
         : currentView.route;
 
-  if (authStatus && authStatus.auth_mode !== 'disabled' && !authStatus.authenticated) {
+  if (!authChecked) {
     return (
-      <ToastProvider>
-        <AuthGate
-          authStatus={authStatus}
-          branding={branding}
-          isDark={isDark}
-          onAuthenticated={() => loadAppContext()}
-        />
-      </ToastProvider>
+      <main className="min-h-screen bg-canvas text-ink-muted flex items-center justify-center text-sm">
+        <p role="status">Loading…</p>
+      </main>
     );
   }
 
+  const signIn = signInStatus && (
+    <AuthGate
+      authStatus={signInStatus}
+      sessionExpired={Boolean(expiredStatus)}
+      branding={branding}
+      isDark={isDark}
+      onAuthenticated={handleAuthenticated}
+    />
+  );
+  if (signIn && !expiredStatus) return signIn;
+
+  const role = authStatus?.user?.role || 'admin';
+  const canEdit = role !== 'viewer';
+  const canManage = role === 'admin' || role === 'brand_lead';
+
   return (
-    <ToastProvider>
-      <ConfirmProvider>
-        <div className="min-h-screen bg-canvas text-ink flex flex-col font-sans transition-colors">
-          <a href="#main-content" className="sr-only-focusable fixed top-2 left-2 z-[70] btn-primary">
+    <>
+        {signIn}
+        {/* A different person signing in gets a fresh page, never the last person's text. */}
+        <div
+          key={`${authStatus?.user?.id ?? 'none'}-${pageLoads}`}
+          hidden={Boolean(signIn)}
+          className={`min-h-screen bg-canvas text-ink flex-col font-sans transition-colors ${signIn ? 'hidden' : 'flex'}`}
+        >
+          <a
+            href="#main-content"
+            onClick={(e) => {
+              // The address after # is the route, so move focus here instead of following the link.
+              e.preventDefault();
+              document.getElementById('main-content')?.focus();
+            }}
+            className="sr-only-focusable fixed top-2 left-2 z-[70] btn-primary"
+          >
             Skip to main content
           </a>
 
@@ -194,9 +319,10 @@ export default function App() {
             apiConnected={apiConnected}
             mockExportActive={mockExportActive}
             isDark={isDark}
-            onToggleDark={() => setIsDark((d) => !d)}
+            onToggleDark={handleToggleDark}
             branding={branding}
             authUser={authStatus?.auth_mode === 'local' ? authStatus?.user : null}
+            canEdit={canEdit}
             onSignOut={handleSignOut}
           />
 
@@ -207,14 +333,21 @@ export default function App() {
                   onSelectRFP={(id) => navigate('rfp-detail', { id })}
                   onNewRFP={() => navigate('new-rfp')}
                   trialMode={Boolean(branding.trial_mode)}
-                  onOpenSetup={() => navigate('setup')}
-                  onDismissTrial={handleDismissTrial}
+                  canEdit={canEdit}
+                  onOpenSetup={canManage ? () => navigate('setup') : null}
+                  onDismissTrial={canManage ? handleDismissTrial : null}
                 />
               )}
-              {currentView.route === 'new-rfp' && (
-                <NewRFP onSuccess={(id) => navigate('rfp-detail', { id })} onCancel={() => navigate('tracker')} />
+              {currentView.route === 'new-rfp' && canEdit && (
+                <NewRFP onSuccess={(id) => navigate('rfp-detail', { id }, { saved: true })} onCancel={() => navigate('tracker')} />
               )}
-              {currentView.route === 'rfp-detail' && <RFPDetail rfpId={currentView.params.id} onBack={() => navigate('tracker')} branding={branding} isDark={isDark} authStatus={authStatus} />}
+              {currentView.route === 'new-rfp' && !canEdit && (
+                <div className="max-w-3xl mx-auto py-8 px-4 sm:px-6">
+                  <h1 className="text-2xl font-bold text-ink tracking-tight">New RFP response</h1>
+                  <p className="mt-2 text-sm text-ink-muted">Your role can comment on and approve bids, but not create them. Ask an administrator if you need to add one.</p>
+                </div>
+              )}
+              {currentView.route === 'rfp-detail' && <RFPDetail key={currentView.params.id} rfpId={currentView.params.id} onBack={() => navigate('tracker')} onTitle={setBidTitle} branding={branding} isDark={isDark} authStatus={authStatus} />}
               {currentView.route === 'settings' && <Settings onSettingsUpdated={handleSettingsUpdated} initialTab="ai" isDark={isDark} authStatus={authStatus} />}
               {currentView.route === 'setup' && <Settings onSettingsUpdated={handleSettingsUpdated} initialTab="branding" isDark={isDark} authStatus={authStatus} />}
               {currentView.route === 'voice' && <Settings onSettingsUpdated={handleSettingsUpdated} initialTab="voice" isDark={isDark} authStatus={authStatus} />}
@@ -230,7 +363,6 @@ export default function App() {
             <p>© {new Date().getFullYear()} {branding.agency_name || DEFAULT_AGENCY_NAME} — {branding.product_tagline || DEFAULT_PRODUCT_TAGLINE}</p>
           </footer>
         </div>
-      </ConfirmProvider>
-    </ToastProvider>
+    </>
   );
 }

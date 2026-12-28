@@ -1,6 +1,8 @@
 import React, { useState, useEffect, useRef } from 'react';
 import { UploadCloud, FileText, Edit3, Check, X, ArrowLeft, AlertCircle, Loader2 } from 'lucide-react';
 import { api } from '../services/api';
+import { onTabListKeyDown } from '../utils/ui';
+import { useUnsavedChanges } from '../utils/unsaved';
 
 export default function NewRFP({ onSuccess, onCancel }) {
   const [mode, setMode] = useState('upload'); // 'upload' | 'manual'
@@ -21,6 +23,12 @@ export default function NewRFP({ onSuccess, onCancel }) {
 
   const [submitting, setSubmitting] = useState(false);
   const [errorMessage, setErrorMessage] = useState(null);
+  const errorRef = useRef(null);
+  useEffect(() => {
+    if (errorMessage) errorRef.current?.scrollIntoView({ block: 'center' });
+  }, [errorMessage]);
+
+  useUnsavedChanges(Boolean(file || clientName.trim() || rawDetails.trim() || budgetNotes.trim()));
 
   useEffect(() => {
     let cancelled = false;
@@ -52,6 +60,7 @@ export default function NewRFP({ onSuccess, onCancel }) {
 
   function handleFileInputChange(e) {
     if (e.target.files?.length) validateAndSetFile(e.target.files[0]);
+    e.target.value = ''; // so the same file can be chosen again after removing it
   }
 
   function validateAndSetFile(selectedFile) {
@@ -95,6 +104,8 @@ export default function NewRFP({ onSuccess, onCancel }) {
       return;
     }
 
+    // The notes field is only on screen for budgets that aren't fixed.
+    const notes = budgetType === 'fixed' ? '' : budgetNotes.trim();
     setSubmitting(true);
     try {
       if (mode === 'upload') {
@@ -106,7 +117,7 @@ export default function NewRFP({ onSuccess, onCancel }) {
           formData.append('deadline', deadline);
         }
         formData.append('budget_type', budgetType);
-        if (budgetNotes) formData.append('budget_notes', budgetNotes);
+        if (notes) formData.append('budget_notes', notes);
         selectedServices.forEach((id) => formData.append('services', id));
 
         const res = await api.uploadRFP(formData);
@@ -119,7 +130,7 @@ export default function NewRFP({ onSuccess, onCancel }) {
           value: estimatedValue ? parseFloat(estimatedValue) : null,
           deadline: deadline || null,
           budget_type: budgetType,
-          budget_notes: budgetNotes || null,
+          budget_notes: notes || null,
           raw_details: rawDetails.trim() || null,
           services: selectedServices,
           service_ids: selectedServices,
@@ -152,19 +163,19 @@ export default function NewRFP({ onSuccess, onCancel }) {
         <p className="mt-1 text-sm text-ink-muted">Upload an RFP to extract sections automatically, or enter the brief by hand.</p>
       </div>
 
-      <div role="tablist" aria-label="Intake method" className="flex border border-border-strong rounded-lg p-1 bg-surface-raised mb-6 max-w-sm">
-        <button type="button" role="tab" aria-selected={mode === 'upload'} onClick={() => setMode('upload')} className={modeBtn(mode === 'upload')}>
+      <div role="tablist" aria-label="Intake method" onKeyDown={onTabListKeyDown} className="flex border border-border-strong rounded-lg p-1 bg-surface-raised mb-6 max-w-sm">
+        <button type="button" role="tab" aria-selected={mode === 'upload'} tabIndex={mode === 'upload' ? 0 : -1} onClick={() => setMode('upload')} className={modeBtn(mode === 'upload')}>
           <UploadCloud className="w-4 h-4" aria-hidden="true" />
           <span>Upload document</span>
         </button>
-        <button type="button" role="tab" aria-selected={mode === 'manual'} onClick={() => setMode('manual')} className={modeBtn(mode === 'manual')}>
+        <button type="button" role="tab" aria-selected={mode === 'manual'} tabIndex={mode === 'manual' ? 0 : -1} onClick={() => setMode('manual')} className={modeBtn(mode === 'manual')}>
           <Edit3 className="w-4 h-4" aria-hidden="true" />
           <span>Manual entry</span>
         </button>
       </div>
 
       {errorMessage && (
-        <div role="alert" className="mb-6 p-4 rounded-md bg-danger-soft border border-danger/40 flex items-start gap-3 text-ink">
+        <div ref={errorRef} role="alert" className="mb-6 p-4 rounded-md bg-danger-soft border border-danger/40 flex items-start gap-3 text-ink">
           <AlertCircle className="w-5 h-5 text-danger flex-shrink-0 mt-0.5" aria-hidden="true" />
           <div className="text-sm font-medium">{errorMessage}</div>
         </div>
@@ -250,7 +261,7 @@ export default function NewRFP({ onSuccess, onCancel }) {
                   id="estimated-value"
                   type="number"
                   min="0"
-                  step="100"
+                  step="any"
                   value={estimatedValue}
                   onChange={(e) => setEstimatedValue(e.target.value)}
                   placeholder="25000"

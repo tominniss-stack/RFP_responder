@@ -124,7 +124,7 @@ def generate_pricing_draft(
 
     status = "resolved" if not markers else "drafted"
     conn.execute(
-        "UPDATE rfp_sections SET draft_content = ?, status = ? WHERE id = ?;",
+        "UPDATE rfp_sections SET draft_content = ?, draft_engine = '', draft_model = '', status = ? WHERE id = ?;",
         (final_draft, status, section_id),
     )
     conn.commit()

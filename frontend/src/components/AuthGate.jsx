@@ -5,7 +5,7 @@ import { api } from '../services/api';
 import { DEFAULT_AGENCY_NAME, DEFAULT_PRODUCT_TAGLINE } from '../utils/branding';
 import { startPkceLogin } from '../utils/pkce';
 
-export default function AuthGate({ authStatus, branding = {}, isDark = false, onAuthenticated }) {
+export default function AuthGate({ sessionExpired = false, authStatus, branding = {}, isDark = false, onAuthenticated }) {
   const [email, setEmail] = useState('');
   const [fullName, setFullName] = useState('');
   const [password, setPassword] = useState('');
@@ -38,8 +38,8 @@ export default function AuthGate({ authStatus, branding = {}, isDark = false, on
   }
 
   return (
-    <div className="min-h-screen bg-canvas text-ink flex items-center justify-center p-6">
-      <div className="card w-full max-w-md space-y-6">
+    <main className="h-screen overflow-y-auto bg-canvas text-ink flex p-6">
+      <div className="card w-full max-w-md space-y-6 m-auto">
         <div className="flex items-center gap-3 pb-4 border-b border-border">
           <Logo className="w-9 h-9" src={logoSrc} title={agencyName} />
           <div className="leading-tight min-w-0">
@@ -57,7 +57,9 @@ export default function AuthGate({ authStatus, branding = {}, isDark = false, on
               <p className="help-text mt-1">
                 {isBootstrap
                   ? 'First-run local authentication setup. Passwords are stored using salted scrypt hashes.'
-                  : 'Enter your workspace credentials to continue.'}
+                  : sessionExpired
+                    ? 'Your session has ended. Sign in again to carry on where you left off.'
+                    : 'Enter your workspace credentials to continue.'}
               </p>
             </div>
 
@@ -173,6 +175,6 @@ export default function AuthGate({ authStatus, branding = {}, isDark = false, on
           </div>
         )}
       </div>
-    </div>
+    </main>
   );
 }

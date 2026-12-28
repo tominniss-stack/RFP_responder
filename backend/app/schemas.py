@@ -544,6 +544,8 @@ class SectionResponse(SectionBase):
     clarifying_question: Optional[str] = None
     suggested_default: Optional[str] = None
     draft_content: Optional[str] = None
+    draft_engine: Optional[str] = Field(default="", description="Engine that wrote the draft; 'mock' is built-in sample text")
+    draft_model: Optional[str] = ""
     final_content: Optional[str] = None
     status: str = Field(default="pending")
     sort_order: StoredOrder = 0

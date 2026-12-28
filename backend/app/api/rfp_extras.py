@@ -105,12 +105,17 @@ def _reset_approval_if_approved(
     conn.commit()
 
 
-def _enforce_export_gate(conn: sqlite3.Connection, rfp: sqlite3.Row, *, draft_watermark: bool = False, strip_markers: bool = False) -> None:
-    """Optional hard export gate active when REQUIRE_APPROVAL_TO_EXPORT=1 or settings.require_approval_for_export=1."""
-    env_gate = os.environ.get("REQUIRE_APPROVAL_TO_EXPORT", "").strip() == "1"
+def _export_needs_approval(conn: sqlite3.Connection) -> bool:
+    """True when REQUIRE_APPROVAL_TO_EXPORT=1 or settings.require_approval_for_export=1."""
+    if os.environ.get("REQUIRE_APPROVAL_TO_EXPORT", "").strip() == "1":
+        return True
     s_row = conn.execute("SELECT COALESCE(require_approval_for_export, 0) FROM settings WHERE id = 1;").fetchone()
-    db_gate = bool(s_row and s_row[0])
-    if not (env_gate or db_gate):
+    return bool(s_row and s_row[0])
+
+
+def _enforce_export_gate(conn: sqlite3.Connection, rfp: sqlite3.Row, *, draft_watermark: bool = False, strip_markers: bool = False) -> None:
+    """Refuse to export an unapproved bid when the workspace requires approval first."""
+    if not _export_needs_approval(conn):
         return
     if draft_watermark and not strip_markers:
         return
@@ -844,7 +849,7 @@ def apply_pricing_table_to_section(
     if sec:
         section_id = sec["id"]
         conn.execute(
-            "UPDATE rfp_sections SET draft_content = ?, final_content = ?, status = 'drafted' WHERE id = ? AND rfp_id = ?;",
+            "UPDATE rfp_sections SET draft_content = ?, draft_engine = '', draft_model = '', final_content = ?, status = 'drafted' WHERE id = ? AND rfp_id = ?;",
             (md, md, section_id, rfp_id),
         )
     else:
@@ -1114,12 +1119,21 @@ def get_export_readiness(
 
     # Count inline [MORE INFO REQUIRED] markers and check ALL pricing sections
     sec_rows = conn.execute(
-        "SELECT classification, draft_content, final_content FROM rfp_sections WHERE rfp_id = ?;",
+        "SELECT classification, draft_content, draft_engine, final_content FROM rfp_sections WHERE rfp_id = ?;",
         (rfp_id,),
     ).fetchall()
     marker_count = 0
+    sample_text_count = 0
     pricing_texts = []
     for sr in sec_rows:
+        # Sample text still in use. Pricing is left out because its figures come from the rate card.
+        if (
+            sr["draft_engine"] == "mock"
+            and (sr["classification"] or "") != "pricing"
+            and sr["draft_content"]
+            and sr["final_content"] in (None, "", sr["draft_content"])
+        ):
+            sample_text_count += 1
         txt = (sr["final_content"] or sr["draft_content"] or "")
         marker_count += len(re.findall(r"\[MORE INFO REQUIRED:\s*[^\]]+\]", txt))
         if (sr["classification"] or "").lower() == "pricing":
@@ -1175,6 +1189,8 @@ def get_export_readiness(
         "effective_discount_pct": pricing["totals"]["effective_discount_pct"],
         "needs_discount_approval": needs_discount_approval,
         "approval_status": approval_status,
+        "approval_required_for_export": _export_needs_approval(conn),
+        "sample_text_count": sample_text_count,
     }
 
 

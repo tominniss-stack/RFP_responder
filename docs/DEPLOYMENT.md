@@ -26,7 +26,7 @@ Unlike `docker-compose.yml` (two-service mock demo), the root `Dockerfile` build
 
 ```bash
 python3 scripts/setup-env.py                 # generates .env (mode 0600) + Fernet ENCRYPTION_KEY
-python3 scripts/preflight.py --env-file .env # validates config without printing secrets
+python3 scripts/preflight.py --docker --env-file .env # validates config without printing secrets
 docker compose -f docker-compose.prod.yml up -d --build
 ```
 
@@ -132,7 +132,8 @@ Supabase provides Postgres, `pgvector`, Storage, and Auth — not a persistent P
   Only name a header your host always sets itself; otherwise visitors can send their own and avoid the limit. If you add another proxy in front of one of these hosts (Cloudflare, or a Vercel/Netlify rewrite), the host's header holds that proxy's address, so use the header that proxy sets instead, and block direct access to the host so nobody can go round it.
 - **Preflight check:**
   ```bash
-  python3 scripts/preflight.py --env-file .env
+  python3 scripts/preflight.py --env-file .env            # app runs directly on this machine
+  python3 scripts/preflight.py --docker --env-file .env   # app runs in Docker
   ```
 - **Online WAL-safe backup (safe while the app is running):**
   ```bash
@@ -142,6 +143,17 @@ Supabase provides Postgres, `pgvector`, Storage, and Auth — not a persistent P
 - **Restore (stop the app first):**
   ```bash
   python3 scripts/backup.py restore --archive ./backups/rfp-backup-YYYYMMDD-HHMMSS.tar.gz --data-dir /data --force
+  ```
+- **Backup and restore with Docker Compose** (the data is on a Docker volume, so run the script inside the container):
+  ```bash
+  # Back up while the app is running, then copy the archives to ./backups on this machine
+  docker compose -f docker-compose.prod.yml exec app python scripts/backup.py backup --out /data/backups
+  docker compose -f docker-compose.prod.yml cp app:/data/backups/. ./backups
+
+  # Restore: stop the app, restore the archive already on the volume, start again
+  docker compose -f docker-compose.prod.yml stop app
+  docker compose -f docker-compose.prod.yml run --rm --no-deps app python scripts/backup.py restore --archive /data/backups/rfp-backup-YYYYMMDD-HHMMSS.tar.gz --force
+  docker compose -f docker-compose.prod.yml start app
   ```
 - **CRM safety:** All CRM integrations (HubSpot, Salesforce, Pipedrive, Zoho CRM) are strictly **read-only (`HTTP GET`)**. Legacy write endpoints return `405 Method Not Allowed`. Supply read-only-scoped tokens only.
 - **Key storage:** Back up `ENCRYPTION_KEY` separately from database backups — losing it makes encrypted API keys in SQLite unreadable.

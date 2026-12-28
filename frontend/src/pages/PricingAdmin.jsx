@@ -3,6 +3,7 @@ import { PoundSterling, Plus, Trash2, Edit2, ShieldCheck, Search } from 'lucide-
 import { api } from '../services/api';
 import { PricingUnitBadge } from '../components/Badge';
 import Modal from '../components/Modal';
+import ScrollRegion from '../components/ScrollRegion';
 import { useToast } from '../components/Toast';
 import { useConfirm } from '../components/ConfirmDialog';
 
@@ -12,7 +13,7 @@ function formatGBP(amount) {
   return new Intl.NumberFormat('en-GB', { style: 'currency', currency: 'GBP', minimumFractionDigits: 2, maximumFractionDigits: 2 }).format(amount);
 }
 
-export default function PricingAdmin() {
+export default function PricingAdmin({ canEdit = true }) {
   const toast = useToast();
   const confirm = useConfirm();
 
@@ -156,15 +157,17 @@ export default function PricingAdmin() {
     <div className="max-w-7xl mx-auto py-8 px-4 sm:px-6 lg:px-8">
       <div className="flex flex-col md:flex-row md:items-center md:justify-between gap-4 mb-6">
         <div>
-          <h1 className="text-2xl sm:text-3xl font-bold text-ink tracking-tight">Pricing rate card</h1>
+          <h2 className="text-2xl font-bold text-ink tracking-tight">Pricing rate card</h2>
           <p className="text-sm text-ink-muted mt-1">
             Authoritative rates, packages and retainers. Figures are injected into drafts verbatim — never estimated by the model.
           </p>
         </div>
-        <button type="button" onClick={openAdd} className="btn-primary self-start md:self-auto">
-          <Plus className="w-4 h-4" aria-hidden="true" />
-          <span>Add price item</span>
-        </button>
+        {canEdit && (
+          <button type="button" onClick={openAdd} className="btn-primary self-start md:self-auto">
+            <Plus className="w-4 h-4" aria-hidden="true" />
+            <span>Add price item</span>
+          </button>
+        )}
       </div>
 
       <ul className="grid grid-cols-2 sm:grid-cols-4 gap-4 mb-6 list-none p-0 m-0" aria-label="Pricing summary">
@@ -245,11 +248,13 @@ export default function PricingAdmin() {
           <div className="w-16 h-16 bg-accent-soft text-accent rounded-full flex items-center justify-center mx-auto mb-4">
             <PoundSterling className="w-8 h-8" aria-hidden="true" />
           </div>
-          <h2 className="text-xl font-bold text-ink mb-2">The rate card is empty</h2>
+          <h3 className="text-xl font-bold text-ink mb-2">The rate card is empty</h3>
           <p className="text-sm text-ink-muted max-w-md mx-auto mb-6">
-            Add your first item, or load the sample rate card to see deterministic pricing injection in action.
+            {canEdit
+              ? 'Add your first item, or load the sample rate card to see deterministic pricing injection in action.'
+              : 'An administrator or brand lead can add rates here.'}
           </p>
-          <div className="flex flex-col sm:flex-row items-center justify-center gap-3">
+          <div className={`flex-col sm:flex-row items-center justify-center gap-3 ${canEdit ? 'flex' : 'hidden'}`}>
             <button type="button" onClick={openAdd} className="btn-primary">
               Add first price item
             </button>
@@ -260,7 +265,7 @@ export default function PricingAdmin() {
         </div>
       ) : (
         <div className="card p-0 overflow-hidden">
-          <div className="overflow-x-auto">
+          <ScrollRegion label="Price items">
             <table className="w-full text-left border-collapse">
               <caption className="sr-only">Price items</caption>
               <thead>
@@ -280,9 +285,11 @@ export default function PricingAdmin() {
                   <th scope="col" className="py-3 px-4">
                     Draft injection string
                   </th>
-                  <th scope="col" className="py-3 px-4 text-right">
-                    <span className="sr-only">Actions</span>
-                  </th>
+                  {canEdit && (
+                    <th scope="col" className="py-3 px-4 text-right">
+                      <span className="sr-only">Actions</span>
+                    </th>
+                  )}
                 </tr>
               </thead>
               <tbody className="divide-y divide-border text-sm">
@@ -304,7 +311,7 @@ export default function PricingAdmin() {
                     <td className="py-3.5 px-4 font-mono text-xs text-ink-muted max-w-xs truncate">
                       - {item.description}: {formatGBP(item.amount)} ({item.unit})
                     </td>
-                    <td className="py-3.5 px-4 text-right whitespace-nowrap">
+                    {canEdit && <td className="py-3.5 px-4 text-right whitespace-nowrap">
                       <div className="inline-flex items-center gap-1">
                         <button type="button" onClick={() => openEdit(item)} className="btn-icon" aria-label={`Edit ${item.description}`}>
                           <Edit2 className="w-4 h-4" aria-hidden="true" />
@@ -313,12 +320,12 @@ export default function PricingAdmin() {
                           <Trash2 className="w-4 h-4" aria-hidden="true" />
                         </button>
                       </div>
-                    </td>
+                    </td>}
                   </tr>
                 ))}
               </tbody>
             </table>
-          </div>
+          </ScrollRegion>
         </div>
       )}
 
@@ -326,6 +333,7 @@ export default function PricingAdmin() {
         open={isModalOpen}
         onClose={() => setIsModalOpen(false)}
         title={editingItem ? 'Edit price item' : 'Add price item'}
+        closeOnScrim={false}
         description="Amounts are stored to the penny and reproduced exactly in drafts."
         footer={
           <>

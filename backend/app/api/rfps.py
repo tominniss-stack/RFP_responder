@@ -995,6 +995,8 @@ def update_section(
         if field in payload:
             updates.append(f"{field} = ?")
             values.append(payload[field])
+    if "draft_content" in payload and payload["draft_content"] != section["draft_content"]:
+        updates.append("draft_engine = '', draft_model = ''")  # a person changed the draft, so no engine wrote it
 
     if updates:
         values.extend([section_id, id])
@@ -1507,8 +1509,8 @@ def generate_section_draft(
     # regenerating after a human resolved open question(s) and zero gaps remain.
     sec_status = "resolved" if (not markers and bool(resolved_questions)) else "drafted"
     conn.execute(
-        "UPDATE rfp_sections SET draft_content = ?, status = ? WHERE id = ?;",
-        (final_draft, sec_status, section_id),
+        "UPDATE rfp_sections SET draft_content = ?, draft_engine = ?, draft_model = ?, status = ? WHERE id = ?;",
+        (final_draft, engine_meta.get("engine", "mock"), engine_meta.get("model", ""), sec_status, section_id),
     )
     record_rfp_contributor(conn, id, principal, invalidate_approval=True, reason=f"Section #{section_id} draft regenerated after approval")
     conn.commit()

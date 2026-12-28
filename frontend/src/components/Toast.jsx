@@ -25,7 +25,7 @@ export function ToastProvider({ children }) {
   const push = useCallback(
     (variant, message, opts = {}) => {
       const id = ++idRef.current;
-      const duration = opts.duration ?? (variant === 'error' ? 8000 : 4000);
+      const duration = opts.duration ?? (variant === 'error' || variant === 'warning' ? 9000 : 5000);
       setToasts((prev) => [...prev.slice(-4), { id, variant, message, title: opts.title }]);
       if (duration > 0) {
         setTimeout(() => dismiss(id), duration);

@@ -1,6 +1,7 @@
 import React, { useState, useEffect } from 'react';
 import { Plus, Search, ArrowUpRight, FileText, Download } from 'lucide-react';
 import { api } from '../services/api';
+import ScrollRegion from '../components/ScrollRegion';
 import { StatusBadge, OpenQuestionBadge, DeadlineBadge, BudgetTypeBadge, formatGBP } from '../components/Badge';
 
 const OUTCOME_STATUSES = ['won', 'lost', 'no decision'];
@@ -12,7 +13,7 @@ function csvSafeCell(val) {
   return `"${escaped.replace(/"/g, '""')}"`;
 }
 
-export default function RFPTracker({ onSelectRFP, onNewRFP, trialMode = false, onOpenSetup, onDismissTrial }) {
+export default function RFPTracker({ onSelectRFP, onNewRFP, canEdit = true, trialMode = false, onOpenSetup, onDismissTrial }) {
   const [rfps, setRfps] = useState([]);
   const [services, setServices] = useState([]);
   const [loading, setLoading] = useState(true);
@@ -128,10 +129,12 @@ export default function RFPTracker({ onSelectRFP, onNewRFP, trialMode = false, o
             <Download className="w-3.5 h-3.5" aria-hidden="true" />
             <span>Export CSV</span>
           </button>
-          <button type="button" onClick={onNewRFP} className="btn-primary">
-            <Plus className="w-4 h-4" aria-hidden="true" />
-            <span>New RFP response</span>
-          </button>
+          {canEdit && (
+            <button type="button" onClick={onNewRFP} className="btn-primary">
+              <Plus className="w-4 h-4" aria-hidden="true" />
+              <span>New RFP response</span>
+            </button>
+          )}
         </div>
       </div>
 
@@ -277,7 +280,7 @@ export default function RFPTracker({ onSelectRFP, onNewRFP, trialMode = false, o
 
       <div className="bg-surface border border-border overflow-hidden" style={{ borderRadius: 'var(--radius-card)' }}>
         {/* Desktop table */}
-        <div className="hidden md:block overflow-x-auto">
+        <ScrollRegion label="RFP responses" className="hidden md:block">
           <table className="w-full text-left text-sm">
             <caption className="sr-only">RFP responses</caption>
             <thead className="border-b border-border text-xs font-semibold text-ink-muted uppercase tracking-wider">
@@ -356,7 +359,7 @@ export default function RFPTracker({ onSelectRFP, onNewRFP, trialMode = false, o
                     </td>
 
                     <td className="px-4 py-3.5">
-                      <DeadlineBadge deadline={rfp.deadline || rfp.date_submitted} settled={OUTCOME_STATUSES.includes((rfp.status || '').toLowerCase())} />
+                      <DeadlineBadge deadline={rfp.deadline} settled={OUTCOME_STATUSES.includes((rfp.status || '').toLowerCase())} />
                     </td>
 
                     <td className="px-4 py-3.5">
@@ -378,7 +381,7 @@ export default function RFPTracker({ onSelectRFP, onNewRFP, trialMode = false, o
               )}
             </tbody>
           </table>
-        </div>
+        </ScrollRegion>
 
         {/* Mobile stacked list */}
         <div className="md:hidden divide-y divide-border">
@@ -421,7 +424,7 @@ export default function RFPTracker({ onSelectRFP, onNewRFP, trialMode = false, o
                     <OpenQuestionBadge count={rfp.open_questions_count || 0} />
                     <DeadlineBadge deadline={rfp.deadline} settled={OUTCOME_STATUSES.includes((rfp.status || '').toLowerCase())} />
                   </div>
-                  <button type="button" onClick={() => onSelectRFP?.(rfp.id)} className="inline-flex items-center gap-1 text-xs font-semibold text-accent">
+                  <button type="button" onClick={() => onSelectRFP?.(rfp.id)} className="inline-flex items-center gap-1 text-xs font-semibold text-accent" aria-label={`Open ${rfp.client_name}`}>
                     <span>Open</span>
                     <ArrowUpRight className="w-3.5 h-3.5" aria-hidden="true" />
                   </button>

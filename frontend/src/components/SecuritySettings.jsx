@@ -2,6 +2,8 @@ import React, { useState, useEffect, useCallback } from 'react';
 import { Shield, UserPlus, Trash2, RefreshCw } from 'lucide-react';
 import { api } from '../services/api';
 import { useToast } from './Toast';
+import { useConfirm } from './ConfirmDialog';
+import ScrollRegion from './ScrollRegion';
 
 const PROVIDER_SETUP_GUIDE = [
   {
@@ -32,6 +34,7 @@ const PROVIDER_SETUP_GUIDE = [
 
 export default function SecuritySettings({ authStatus }) {
   const toast = useToast();
+  const confirm = useConfirm();
   const [users, setUsers] = useState([]);
   const [auditEntries, setAuditEntries] = useState([]);
   const [crmProviders, setCrmProviders] = useState([]);
@@ -90,6 +93,13 @@ export default function SecuritySettings({ authStatus }) {
   }
 
   async function handleDeleteUser(userId, email) {
+    const ok = await confirm({
+      title: `Remove ${email}?`,
+      message: 'They will be signed out and can no longer open this workspace. Their past comments and changes stay in the records.',
+      confirmLabel: 'Remove user',
+      danger: true,
+    });
+    if (!ok) return;
     try {
       await api.deleteUser(userId);
       toast.success(`Removed ${email}.`);
@@ -172,39 +182,28 @@ export default function SecuritySettings({ authStatus }) {
           </p>
         </div>
 
-        <form onSubmit={handleCreateUser} className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3 pb-5 border-b border-border">
-          <input
-            type="email"
-            required
-            aria-label="User email"
-            placeholder="colleague@company.com"
-            value={newEmail}
-            onChange={(e) => setNewEmail(e.target.value)}
-            className="input-field"
-          />
-          <input
-            type="text"
-            aria-label="User full name"
-            placeholder="Full name"
-            value={newName}
-            onChange={(e) => setNewName(e.target.value)}
-            className="input-field"
-          />
-          <select aria-label="User role" value={newRole} onChange={(e) => setNewRole(e.target.value)} className="input-field">
-            <option value="admin">Admin (IT / Ops)</option>
-            <option value="brand_lead">Brand / Commercial Lead</option>
-            <option value="editor">Editor (Bid Writer)</option>
-            <option value="viewer">Reviewer (Comment &amp; Approve)</option>
-          </select>
-          <input
-            type="password"
-            minLength={8}
-            aria-label="Initial password"
-            placeholder="Password (8+ chars)"
-            value={newPassword}
-            onChange={(e) => setNewPassword(e.target.value)}
-            className="input-field"
-          />
+        <form onSubmit={handleCreateUser} className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3 pb-5 border-b border-border items-end">
+          <div>
+            <label htmlFor="new-user-email" className="field-label">Email</label>
+            <input id="new-user-email" type="email" required autoComplete="off" placeholder="colleague@company.com" value={newEmail} onChange={(e) => setNewEmail(e.target.value)} className="input-field" />
+          </div>
+          <div>
+            <label htmlFor="new-user-name" className="field-label">Full name</label>
+            <input id="new-user-name" type="text" autoComplete="off" value={newName} onChange={(e) => setNewName(e.target.value)} className="input-field" />
+          </div>
+          <div>
+            <label htmlFor="new-user-role" className="field-label">Role</label>
+            <select id="new-user-role" value={newRole} onChange={(e) => setNewRole(e.target.value)} className="input-field">
+              <option value="admin">Admin (IT / Ops)</option>
+              <option value="brand_lead">Brand / Commercial Lead</option>
+              <option value="editor">Editor (Bid Writer)</option>
+              <option value="viewer">Reviewer (Comment &amp; Approve)</option>
+            </select>
+          </div>
+          <div>
+            <label htmlFor="new-user-password" className="field-label">Initial password</label>
+            <input id="new-user-password" type="password" minLength={8} required={activeMode === 'local'} autoComplete="new-password" placeholder="8 or more characters" value={newPassword} onChange={(e) => setNewPassword(e.target.value)} className="input-field" />
+          </div>
           <button type="submit" disabled={creating} className="btn-primary text-xs">
             <UserPlus className="w-3.5 h-3.5" aria-hidden="true" />
             <span>{creating ? 'Adding…' : 'Add user'}</span>
@@ -284,7 +283,7 @@ export default function SecuritySettings({ authStatus }) {
         {auditEntries.length === 0 ? (
           <p className="py-6 text-sm text-ink-muted">No audit events recorded yet.</p>
         ) : (
-          <div className="overflow-x-auto">
+          <ScrollRegion label="Audit log entries">
             <table className="w-full text-left text-xs">
               <thead className="border-b border-border text-ink-muted uppercase tracking-wider">
                 <tr>
@@ -307,7 +306,7 @@ export default function SecuritySettings({ authStatus }) {
                 ))}
               </tbody>
             </table>
-          </div>
+          </ScrollRegion>
         )}
       </section>
     </div>

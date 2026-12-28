@@ -90,6 +90,19 @@ def _add_inline_runs(paragraph, text: str) -> None:
         paragraph.add_run(text[pos:])
 
 
+_RULE = re.compile(r"-{3,}|\*{3,}|_{3,}")
+
+
+def _add_rule(doc: Document) -> None:
+    """Draw a Markdown '---' as a thin line across the page."""
+    borders = OxmlElement("w:pBdr")
+    bottom = OxmlElement("w:bottom")
+    for name, value in (("val", "single"), ("sz", "4"), ("space", "1"), ("color", "DDDBD4")):
+        bottom.set(qn(f"w:{name}"), value)
+    borders.append(bottom)
+    doc.add_paragraph()._p.get_or_add_pPr().append(borders)
+
+
 def _append_markdown_to_doc(doc: Document, md: str) -> None:
     lines = (md or "").splitlines()
     table_buf: List[str] = []
@@ -134,6 +147,9 @@ def _append_markdown_to_doc(doc: Document, md: str) -> None:
         flush_table()
 
         if not stripped:
+            continue
+        if _RULE.fullmatch(stripped):
+            _add_rule(doc)
             continue
         if stripped.startswith("#### "):
             doc.add_heading(stripped[5:].strip(), level=4)

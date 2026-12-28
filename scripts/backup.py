@@ -111,7 +111,8 @@ def _safe_extract(tf: tarfile.TarFile, dest: Path) -> None:
         target = (dest / member.name).resolve()
         if not target.is_relative_to(dest_resolved):
             raise ValueError(f"Refusing path-traversal member in backup archive: {member.name}")
-    tf.extractall(dest)
+    # Older Python versions have no extraction filters; the checks above cover them.
+    tf.extractall(dest, **({"filter": "data"} if hasattr(tarfile, "data_filter") else {}))
 
 
 def cmd_verify(archive_path: Path) -> int:

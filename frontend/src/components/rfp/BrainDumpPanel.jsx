@@ -1,7 +1,7 @@
 import React from 'react';
 import { ChevronDown, ChevronUp, Loader2, Plus, Trash2 } from 'lucide-react';
 
-export default function BrainDumpPanel({ notes, expanded, onToggle, text, onTextChange, saving, onSave, onDeleteNote }) {
+export default function BrainDumpPanel({ notes, expanded, onToggle, text, onTextChange, saving, onSave, onDeleteNote, canEdit = true }) {
   return (
     <section className="card mb-6" aria-labelledby="braindump-heading">
       <div className="flex items-center justify-between border-b border-border pb-3 mb-4">
@@ -30,16 +30,17 @@ export default function BrainDumpPanel({ notes, expanded, onToggle, text, onText
                   <p className="whitespace-pre-wrap leading-relaxed">{note.raw_content}</p>
                   <div className="flex items-center gap-2 flex-shrink-0">
                     <span className="text-xs text-ink-muted font-mono">{note.created_at ? new Date(note.created_at).toLocaleDateString('en-GB') : ''}</span>
-                    <button type="button" onClick={() => onDeleteNote(note.id)} className="btn-icon p-1 hover:text-danger" aria-label="Delete note">
+                    {canEdit && <button type="button" onClick={() => onDeleteNote(note.id)} className="btn-icon p-1 hover:text-danger" aria-label={`Delete note: ${note.raw_content.slice(0, 60)}`}>
                       <Trash2 className="w-3.5 h-3.5" aria-hidden="true" />
-                    </button>
+                    </button>}
                   </div>
                 </li>
               ))}
             </ul>
           )}
 
-          <form onSubmit={onSave} className="space-y-3">
+          {!canEdit && notes.length === 0 && <p className="help-text">No notes yet.</p>}
+          {canEdit && <form onSubmit={onSave} className="space-y-3">
             <label htmlFor="brain-dump-input" className="field-label">
               Add a note or transcript excerpt
             </label>
@@ -57,7 +58,7 @@ export default function BrainDumpPanel({ notes, expanded, onToggle, text, onText
                 <span>{saving ? 'Saving…' : 'Save note'}</span>
               </button>
             </div>
-          </form>
+          </form>}
         </div>
       )}
     </section>

@@ -137,6 +137,8 @@ CREATE TABLE IF NOT EXISTS rfp_sections (
     clarifying_question TEXT,
     suggested_default TEXT,
     draft_content TEXT,
+    draft_engine TEXT DEFAULT '',
+    draft_model TEXT DEFAULT '',
     final_content TEXT,
     status TEXT NOT NULL CHECK(status IN ('pending', 'drafted', 'resolved')) DEFAULT 'pending',
     sort_order INTEGER NOT NULL DEFAULT 0
@@ -402,6 +404,13 @@ def create_tables(conn: sqlite3.Connection) -> None:
             conn.execute("ALTER TABLE rfp_sections ADD COLUMN word_limit INTEGER;")
         except sqlite3.OperationalError:
             pass
+    # Which engine wrote the draft, so sample text is still labelled after the page is reloaded
+    for col_name in ("draft_engine", "draft_model"):
+        if col_name not in existing_sec_cols:
+            try:
+                conn.execute(f"ALTER TABLE rfp_sections ADD COLUMN {col_name} TEXT DEFAULT '';")
+            except sqlite3.OperationalError:
+                pass
     cur_s = conn.execute("PRAGMA table_info(settings);")
     existing_s_cols = {row["name"] if hasattr(row, "keys") else row[1] for row in cur_s.fetchall()}
     for col_name, alter_stmt in settings_migrations:

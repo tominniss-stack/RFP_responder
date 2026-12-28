@@ -8,6 +8,8 @@ import BrandVoiceSettings from '../components/BrandVoiceSettings';
 import DocumentTemplateSettings from '../components/DocumentTemplateSettings';
 import SecuritySettings from '../components/SecuritySettings';
 import { DEFAULT_AGENCY_NAME, DEFAULT_PRODUCT_TAGLINE, applyBranding } from '../utils/branding';
+import { onTabListKeyDown } from '../utils/ui';
+import { useUnsavedChanges } from '../utils/unsaved';
 import { useToast } from '../components/Toast';
 import { useConfirm } from '../components/ConfirmDialog';
 
@@ -117,6 +119,13 @@ function SecretField({ id, label, value, onChange, placeholder, help, optional, 
   );
 }
 
+// The server refuses a save from a brand lead that contains any of these, even unchanged.
+const ADMIN_ONLY_FIELDS = [
+  'classification_provider', 'classification_model', 'generation_provider', 'generation_model',
+  'claude_api_key', 'gemini_api_key', 'groq_api_key', 'local_base_url', 'local_api_key',
+  'mock_google_export', 'google_credentials_path', 'system_prompt', 'hubspot_api_key', 'hubspot_portal_id',
+];
+
 export default function Settings({ onSettingsUpdated, initialTab = 'ai', isDark = false, authStatus = null }) {
   const toast = useToast();
   const confirm = useConfirm();
@@ -192,10 +201,12 @@ export default function Settings({ onSettingsUpdated, initialTab = 'ai', isDark 
   const [modelErrors, setModelErrors] = useState({});
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
+  const [dirty, setDirty] = useState(false);
+  useUnsavedChanges(dirty);
   const [error, setError] = useState(null);
 
   const fetchModelsForProvider = useCallback(async (provider, overrides = {}) => {
-    if (!provider) return;
+    if (!provider || !isAdmin) return; // the server only lists models for admins
     if (provider === 'mock') {
       setProviderModels((prev) => ({
         ...prev,
@@ -219,7 +230,7 @@ export default function Settings({ onSettingsUpdated, initialTab = 'ai', isDark 
     } finally {
       setLoadingModels((prev) => ({ ...prev, [provider]: false }));
     }
-  }, []);
+  }, [isAdmin]);
 
   useEffect(() => {
     if (initialTab) setActiveTab(initialTab);
@@ -328,14 +339,20 @@ export default function Settings({ onSettingsUpdated, initialTab = 'ai', isDark 
     };
   }, [fetchModelsForProvider]);
 
+  /** Change a field from the page itself, so leaving before saving asks first. */
+  function editForm(change) {
+    setDirty(true);
+    setFormData(change);
+  }
+
   function set(field, value) {
-    setFormData((prev) => ({ ...prev, [field]: value }));
+    editForm((prev) => ({ ...prev, [field]: value }));
   }
 
   function handleProviderChange(tier, nextProvider) {
     const provField = tier === 'classification' ? 'classification_provider' : 'generation_provider';
     const modelField = tier === 'classification' ? 'classification_model' : 'generation_model';
-    setFormData((prev) => ({
+    editForm((prev) => ({
       ...prev,
       [provField]: nextProvider,
       [modelField]: nextProvider === 'mock' ? 'mock-deterministic' : prev[modelField],
@@ -363,6 +380,7 @@ export default function Settings({ onSettingsUpdated, initialTab = 'ai', isDark 
         weight_won: parseFloat(formData.weight_won) || 1.25,
         weight_lost: parseFloat(formData.weight_lost) || 0.9,
       };
+      if (!isAdmin) ADMIN_ONLY_FIELDS.forEach((field) => delete payload[field]);
       const updated = await api.updateSettings(payload);
       if (updated) {
         setFormData((prev) => ({
@@ -413,10 +431,12 @@ export default function Settings({ onSettingsUpdated, initialTab = 'ai', isDark 
         }));
         applyBranding(updated, isDark);
       }
+      setDirty(false);
       toast.success('Settings saved. Changes apply immediately.');
       onSettingsUpdated?.(updated || payload);
     } catch (err) {
       setError(err.message || 'Failed to update settings.');
+      toast.error(err.message || 'Failed to update settings.');
     } finally {
       setSaving(false);
     }
@@ -429,7 +449,7 @@ export default function Settings({ onSettingsUpdated, initialTab = 'ai', isDark 
       confirmLabel: 'Reset prompts',
     });
     if (ok) {
-      setFormData((prev) => ({ ...prev, system_prompt: DEFAULT_SYSTEM_PROMPT, tone_of_voice_prompt: DEFAULT_TONE_OF_VOICE }));
+      editForm((prev) => ({ ...prev, system_prompt: DEFAULT_SYSTEM_PROMPT, tone_of_voice_prompt: DEFAULT_TONE_OF_VOICE }));
     }
   }
 
@@ -465,6 +485,7 @@ export default function Settings({ onSettingsUpdated, initialTab = 'ai', isDark 
           setup_completed: Boolean(data.setup_completed),
           trial_mode: data.trial_mode !== undefined ? Boolean(data.trial_mode) : true,
         }));
+        setDirty(false);
         applyBranding(data, isDark);
         onSettingsUpdated?.(data);
       }
@@ -505,6 +526,11 @@ export default function Settings({ onSettingsUpdated, initialTab = 'ai', isDark 
     }
   }, [userRole, activeTab]);
 
+  // On a phone the tab bar scrolls sideways, so bring the open tab into view.
+  useEffect(() => {
+    document.getElementById(`settings-tab-${activeTab}`)?.scrollIntoView({ block: 'nearest', inline: 'center' });
+  }, [activeTab, loading]);
+
   if (loading) {
     return (
       <div className="max-w-4xl mx-auto py-12 px-4 text-center" role="status">
@@ -529,7 +555,7 @@ export default function Settings({ onSettingsUpdated, initialTab = 'ai', isDark 
         </p>
       </div>
 
-      <div role="tablist" aria-label="Settings sections" className="flex border-b border-border mb-8 gap-1 overflow-x-auto">
+      <div role="tablist" aria-label="Settings sections" onKeyDown={onTabListKeyDown} className="flex border-b border-border mb-8 gap-1 overflow-x-auto">
         {tabs.map((t) => {
           const Icon = t.icon;
           const active = activeTab === t.id;
@@ -539,7 +565,8 @@ export default function Settings({ onSettingsUpdated, initialTab = 'ai', isDark 
               type="button"
               role="tab"
               aria-selected={active}
-              aria-controls={`settings-panel-${t.id}`}
+              aria-controls={active ? `settings-panel-${t.id}` : undefined}
+              tabIndex={active ? 0 : -1}
               id={`settings-tab-${t.id}`}
               onClick={() => setActiveTab(t.id)}
               className={`tab -mb-px flex items-center gap-2 whitespace-nowrap ${active ? 'tab-active' : ''}`}
@@ -551,11 +578,17 @@ export default function Settings({ onSettingsUpdated, initialTab = 'ai', isDark 
         })}
       </div>
 
+      {error && (
+        <div role="alert" className="mb-6 p-4 rounded-md bg-danger-soft border border-danger/40 text-sm font-semibold text-ink">
+          {error}
+        </div>
+      )}
+
       {canEditCatalog && activeTab === 'branding' && (
         <div role="tabpanel" id="settings-panel-branding" aria-labelledby="settings-tab-branding">
           <BrandingSetup
             formData={formData}
-            setFormData={setFormData}
+            setFormData={editForm}
             isDark={isDark}
             saving={saving}
             onSave={handleSubmit}
@@ -574,7 +607,7 @@ export default function Settings({ onSettingsUpdated, initialTab = 'ai', isDark 
         <div role="tabpanel" id="settings-panel-voice" aria-labelledby="settings-tab-voice">
           <BrandVoiceSettings
             formData={formData}
-            setFormData={setFormData}
+            setFormData={editForm}
             saving={saving}
             onSave={handleSubmit}
           />
@@ -585,7 +618,7 @@ export default function Settings({ onSettingsUpdated, initialTab = 'ai', isDark 
         <div role="tabpanel" id="settings-panel-template" aria-labelledby="settings-tab-template">
           <DocumentTemplateSettings
             formData={formData}
-            setFormData={setFormData}
+            setFormData={editForm}
             saving={saving}
             onSave={handleSubmit}
           />
@@ -605,7 +638,7 @@ export default function Settings({ onSettingsUpdated, initialTab = 'ai', isDark 
               Read-only reference. Only administrators or brand/commercial leads can edit the master services taxonomy.
             </p>
           )}
-          <ServicesAdmin />
+          <ServicesAdmin canEdit={canEditCatalog} />
         </div>
       )}
 
@@ -616,18 +649,12 @@ export default function Settings({ onSettingsUpdated, initialTab = 'ai', isDark 
               Master rate card (read-only). To adjust day rates or apply repeat-client / charity discounts for a specific bid, open that RFP&apos;s <strong className="text-ink">Pricing &amp; discounts</strong> tab.
             </p>
           )}
-          <PricingAdmin />
+          <PricingAdmin canEdit={canEditCatalog} />
         </div>
       )}
 
       {isAdmin && activeTab === 'ai' && (
         <div role="tabpanel" id="settings-panel-ai" aria-labelledby="settings-tab-ai" className="max-w-4xl">
-          {error && (
-            <div role="alert" className="mb-6 p-4 rounded-md bg-danger-soft border border-danger/40 text-sm font-semibold text-ink">
-              {error}
-            </div>
-          )}
-
           <form onSubmit={handleSubmit} className="space-y-8">
             <section className="card" aria-labelledby="models-heading">
               <div className="flex items-center gap-2 border-b border-border pb-3 mb-5">

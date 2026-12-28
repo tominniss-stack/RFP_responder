@@ -4,7 +4,7 @@ import { api } from '../services/api';
 import { useToast } from '../components/Toast';
 import { useConfirm } from '../components/ConfirmDialog';
 
-export default function ServicesAdmin() {
+export default function ServicesAdmin({ canEdit = true }) {
   const toast = useToast();
   const confirm = useConfirm();
   const [services, setServices] = useState([]);
@@ -83,7 +83,7 @@ export default function ServicesAdmin() {
   return (
     <div className="max-w-4xl mx-auto py-8 px-4 sm:px-6">
       <div className="mb-8">
-        <h1 className="text-2xl sm:text-3xl font-bold text-ink tracking-tight">Services</h1>
+        <h2 className="text-2xl font-bold text-ink tracking-tight">Services</h2>
         <p className="mt-1 text-sm text-ink-muted">
           The extensible catalogue of agency capabilities. Services tag RFPs, knowledge base documents and price items.
         </p>
@@ -95,8 +95,8 @@ export default function ServicesAdmin() {
         </div>
       )}
 
-      <div className="card mb-8">
-        <h2 className="text-base font-bold text-ink mb-3">Add a service</h2>
+      {canEdit && <div className="card mb-8">
+        <h3 className="text-base font-bold text-ink mb-3">Add a service</h3>
         <form onSubmit={handleAddService} className="flex flex-col sm:flex-row gap-3">
           <div className="flex-1">
             <label htmlFor="new-service-name" className="sr-only">
@@ -117,13 +117,13 @@ export default function ServicesAdmin() {
             <span>{adding ? 'Adding…' : 'Add service'}</span>
           </button>
         </form>
-      </div>
+      </div>}
 
       <div className="card">
         <div className="flex items-center justify-between border-b border-border pb-3 mb-4">
           <div className="flex items-center gap-2">
             <Tag className="w-5 h-5 text-accent" aria-hidden="true" />
-            <h2 className="text-base font-bold text-ink">Configured services</h2>
+            <h3 className="text-base font-bold text-ink">Configured services</h3>
           </div>
           <span className="chip chip-neutral">
             {services.length} service{services.length === 1 ? '' : 's'}
@@ -138,7 +138,7 @@ export default function ServicesAdmin() {
           <div className="py-12 text-center text-ink-muted">
             <Tag className="w-8 h-8 mx-auto mb-2" aria-hidden="true" />
             <p className="text-sm font-medium text-ink">No services registered yet.</p>
-            <p className="text-xs mt-1">Add your first service using the form above.</p>
+            {canEdit && <p className="text-xs mt-1">Add your first service using the form above.</p>}
           </div>
         ) : (
           <ul className="divide-y divide-border">
@@ -148,7 +148,7 @@ export default function ServicesAdmin() {
                   <span className="w-8 text-xs text-ink-muted font-mono">#{service.id}</span>
                   <span className="text-sm font-semibold text-ink">{service.name}</span>
                 </div>
-                <button
+                {canEdit && <button
                   type="button"
                   onClick={() => handleDeleteService(service.id, service.name)}
                   disabled={deletingId === service.id}
@@ -157,7 +157,7 @@ export default function ServicesAdmin() {
                 >
                   <Trash2 className="w-3.5 h-3.5" aria-hidden="true" />
                   <span className="hidden sm:inline">Delete</span>
-                </button>
+                </button>}
               </li>
             ))}
           </ul>

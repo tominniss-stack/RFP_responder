@@ -17,6 +17,8 @@ import BriefAssessmentPanel from '../components/rfp/BriefAssessmentPanel';
 import { EditDetailsModal, AddSectionModal, ExportSuccessModal } from '../components/rfp/RFPModals';
 import { appendMarkdown, insertMarkdownAtCursor, sortSections } from '../components/rfp/markdownInsert';
 import { formatGBP } from '../components/Badge';
+import { copyText, onTabListKeyDown } from '../utils/ui';
+import { useUnsavedChanges } from '../utils/unsaved';
 
 const EMPTY_EDIT = { client_name: '', value: '', budget_type: 'fixed', budget_notes: '', deadline: '', status: 'draft', bid_owner: '', outcome_feedback: '', hubspot_deal_id: '', salesforce_opportunity_id: '' };
 const EMPTY_SECTION = { heading: '', original_text: '', classification: 'strategic_decision' };
@@ -38,11 +40,12 @@ function useMap(initial = {}) {
 
 const savedText = (section) => section.final_content || section.draft_content || '';
 
-export default function RFPDetail({ rfpId, onBack, branding = {}, isDark = false, authStatus = null }) {
+export default function RFPDetail({ rfpId, onBack, onTitle, branding = {}, isDark = false, authStatus = null }) {
   const toast = useToast();
   const confirm = useConfirm();
   const userRole = authStatus?.user?.role || 'admin';
   const canEditBid = userRole !== 'viewer';
+  const canManageBrand = ['admin', 'brand_lead'].includes(userRole);
   const [archiving, setArchiving] = useState(false);
 
   const [rfp, setRfp] = useState(null);
@@ -113,6 +116,12 @@ export default function RFPDetail({ rfpId, onBack, branding = {}, isDark = false
   useEffect(() => {
     loadedSections.current = rfp?.sections || [];
   }, [rfp]);
+
+  const clientName = rfp?.client_name || '';
+  useEffect(() => {
+    onTitle?.(clientName);
+    return () => onTitle?.('');
+  }, [clientName, onTitle]);
 
   const refreshMeta = useCallback(async () => {
     try {
@@ -185,7 +194,7 @@ export default function RFPDetail({ rfpId, onBack, branding = {}, isDark = false
   }
 
   // ---- Header actions -------------------------------------------------------
-  async function confirmExportReadiness(formatLabel) {
+  async function confirmExportReadiness(formatLabel, { draftCopy = false } = {}) {
     let rd = readiness;
     try {
       rd = await api.getExportReadiness(rfp.id);
@@ -194,7 +203,16 @@ export default function RFPDetail({ rfpId, onBack, branding = {}, isDark = false
       // fall back to last known readiness
     }
     if (!rd) return true;
+    if (rd.approval_required_for_export && rd.approval_status !== 'approved' && !draftCopy) {
+      toast.warning(
+        `This bid must be approved before it can be exported as ${formatLabel}. Ask for approval under Review & approval, or download the PDF with the DRAFT watermark.`
+      );
+      return false;
+    }
     const issues = [];
+    if (rd.sample_text_count > 0) {
+      issues.push(`${rd.sample_text_count} section${rd.sample_text_count === 1 ? ' is' : 's are'} sample text with made-up facts, because no AI model was connected`);
+    }
     if (rd.pricing_out_of_sync) {
       issues.push('the Pricing section does not match the latest total in the Pricing & discounts builder');
     }
@@ -217,7 +235,7 @@ export default function RFPDetail({ rfpId, onBack, branding = {}, isDark = false
 
   async function handleDownloadFile(format, options = {}) {
     const label = format === 'pdf' ? 'PDF' : 'Word (.docx)';
-    const ok = await confirmExportReadiness(label);
+    const ok = await confirmExportReadiness(label, { draftCopy: format === 'pdf' && options.draftWatermark && !options.stripMarkers });
     if (!ok) return;
     setDownloadingFormat(format);
     await run(
@@ -371,6 +389,8 @@ export default function RFPDetail({ rfpId, onBack, branding = {}, isDark = false
         await refresh();
         if (preserveEditor) {
           toast.info(hasUnsavedEditor ? 'New AI draft generated. Your unsaved editor text was kept intact.' : 'New AI draft generated. Your saved final text was kept intact.');
+        } else if (res?.engine === 'mock') {
+          toast.warning('Sample text added. No AI model is connected, so its facts and figures are made up.');
         } else {
           toast.success('Draft generated.');
         }
@@ -601,8 +621,12 @@ export default function RFPDetail({ rfpId, onBack, branding = {}, isDark = false
     setSavingEditor(sectionId, true);
     await run(
       async () => {
-        await api.updateSection(rfp.id, sectionId, { final_content: editorContents[sectionId] || '', status: 'resolved' });
-        await refresh();
+        const sent = editorContents[sectionId] || '';
+        await api.updateSection(rfp.id, sectionId, { final_content: sent, status: 'resolved' });
+        const data = await refresh();
+        // Show what the server stored, unless more was typed while it was saving.
+        const stored = (data.sections || []).find((s) => s.id === sectionId);
+        if (stored) setEditorContents((prev) => ((prev[sectionId] || '') === sent ? { ...prev, [sectionId]: savedText(stored) } : prev));
       },
       { success: 'Final response saved and marked resolved.', failure: 'Failed to save response.' }
     );
@@ -622,12 +646,15 @@ export default function RFPDetail({ rfpId, onBack, branding = {}, isDark = false
     setInline((p) => ({ ...p, saving: false }));
   }
 
-  function copyFullDocument() {
+  async function copyFullDocument() {
     const body = sortSections(rfp.sections)
       .map((sec, i) => `## ${i + 1}. ${sec.heading}\n\n${sec.final_content || sec.draft_content || sec.original_text || '[No draft generated]'}`)
       .join('\n\n---\n\n');
     const header = `# Proposal response: ${rfp.client_name}\n**Status**: ${rfp.status || 'Draft'} | **Budget**: ${formatGBP(rfp.value)} (${rfp.budget_type || 'fixed'})\n\n---\n\n`;
-    navigator.clipboard.writeText(header + body);
+    if (!(await copyText(header + body))) {
+      toast.error('Your browser blocked copying. Select the text and copy it by hand.');
+      return;
+    }
     setCopiedFullDoc(true);
     setTimeout(() => setCopiedFullDoc(false), 2500);
     toast.info('Full document copied as Markdown.');
@@ -646,15 +673,17 @@ export default function RFPDetail({ rfpId, onBack, branding = {}, isDark = false
     return editorContents[s.id] !== undefined && editorContents[s.id] !== base;
   });
 
-  useEffect(() => {
-    if (!hasDirtyEditor) return undefined;
-    const onBeforeUnload = (e) => {
-      e.preventDefault();
-      e.returnValue = '';
-    };
-    window.addEventListener('beforeunload', onBeforeUnload);
-    return () => window.removeEventListener('beforeunload', onBeforeUnload);
-  }, [hasDirtyEditor]);
+  const inlineSection = inline.sectionId != null && (rfp?.sections || []).find((s) => s.id === inline.sectionId);
+  useUnsavedChanges(
+    canEditBid &&
+      Boolean(
+        hasDirtyEditor ||
+          (inlineSection && inline.content !== (inlineSection.final_content ?? inlineSection.draft_content ?? '')) ||
+          brainDumpText.trim() ||
+          [...Object.values(noteInputs), ...Object.values(resolutionInputs)].some((text) => text?.trim()) ||
+          (rfp && (outcomeFeedback.trim() !== (rfp.outcome_feedback || '').trim() || learningNote.trim() !== (rfp.learning_note || '').trim()))
+      )
+  );
 
   async function handleTabChange(nextTab) {
     if (nextTab === mainViewTab) return;
@@ -685,7 +714,7 @@ export default function RFPDetail({ rfpId, onBack, branding = {}, isDark = false
         <div role="alert" className="card border-danger/40">
           <div className="flex items-center gap-3 mb-3">
             <AlertCircle className="w-6 h-6 text-danger" aria-hidden="true" />
-            <h2 className="text-lg font-bold text-ink">Failed to load RFP</h2>
+            <h1 className="text-lg font-bold text-ink">Failed to load RFP</h1>
           </div>
           <p className="text-sm text-ink-muted mb-4">{loadError || 'Not found.'}</p>
           <button type="button" onClick={onBack} className="btn-secondary">
@@ -762,18 +791,7 @@ export default function RFPDetail({ rfpId, onBack, branding = {}, isDark = false
     <div className="max-w-7xl mx-auto py-8 px-4 sm:px-6 lg:px-8">
       <button
         type="button"
-        onClick={async () => {
-          if (hasDirtyEditor) {
-            const ok = await confirm({
-              title: 'Leave with unsaved edits?',
-              message: 'One or more section editors have unsaved text. Save first or discard changes?',
-              confirmLabel: 'Leave anyway',
-              danger: true,
-            });
-            if (!ok) return;
-          }
-          onBack();
-        }}
+        onClick={onBack}
         className="btn-ghost -ml-2 mb-6 text-xs print:hidden"
       >
         <ArrowLeft className="w-4 h-4" aria-hidden="true" />
@@ -783,6 +801,7 @@ export default function RFPDetail({ rfpId, onBack, branding = {}, isDark = false
       <div className="print:hidden">
         <RFPHeader
           rfp={rfp}
+          canEdit={canEditBid}
           sectionCount={sections.length}
           busy={{ isExporting, isClassifying, batchGenerating }}
           batchProgress={batchProgress}
@@ -834,12 +853,12 @@ export default function RFPDetail({ rfpId, onBack, branding = {}, isDark = false
       </div>
 
       <div className="flex flex-col sm:flex-row sm:items-center justify-between border-b border-border mb-6 gap-2 print:hidden">
-        <div role="tablist" aria-label="RFP views" className="flex gap-1 overflow-x-auto">
+        <div role="tablist" aria-label="RFP views" onKeyDown={onTabListKeyDown} className="flex gap-1 overflow-x-auto">
           {tabs.map((t) => {
             const Icon = t.icon;
             const active = mainViewTab === t.id;
             return (
-              <button key={t.id} type="button" role="tab" aria-selected={active} onClick={() => handleTabChange(t.id)} className={`tab -mb-px flex items-center gap-2 ${active ? 'tab-active' : ''}`}>
+              <button key={t.id} type="button" role="tab" aria-selected={active} tabIndex={active ? 0 : -1} onClick={() => handleTabChange(t.id)} className={`tab -mb-px flex items-center gap-2 ${active ? 'tab-active' : ''}`}>
                 <Icon className="w-4 h-4" aria-hidden="true" />
                 <span>{t.label}</span>
               </button>
@@ -875,10 +894,10 @@ export default function RFPDetail({ rfpId, onBack, branding = {}, isDark = false
               <span>Open</span>
               <ArrowUpRight className="w-3.5 h-3.5" aria-hidden="true" />
             </a>
-            <button type="button" onClick={handleExport} disabled={isExporting} className="btn-secondary text-xs">
+            {canEditBid && <button type="button" onClick={handleExport} disabled={isExporting} className="btn-secondary text-xs">
               <RefreshCw className={`w-3.5 h-3.5 ${isExporting ? 'animate-spin' : ''}`} aria-hidden="true" />
               <span>Re-export</span>
-            </button>
+            </button>}
           </div>
         </div>
       )}
@@ -912,9 +931,11 @@ export default function RFPDetail({ rfpId, onBack, branding = {}, isDark = false
               {learningsData.tov_exemplars?.length > 0 && (
                 <p className="text-ink-muted">
                   Tone exemplars from won bids: {learningsData.tov_exemplars.map((e) => e.title).join(', ')}.{' '}
-                  <a href="#/voice" className="text-accent underline underline-offset-2">
-                    Manage in Brand voice
-                  </a>
+                  {canManageBrand && (
+                    <a href="#/voice" className="text-accent underline underline-offset-2">
+                      Manage in Brand voice
+                    </a>
+                  )}
                 </p>
               )}
             </section>
@@ -937,6 +958,7 @@ export default function RFPDetail({ rfpId, onBack, branding = {}, isDark = false
               onExcludeChange={setExcludeFromLearning}
               saving={isSavingOutcome}
               onSave={handleSaveOutcome}
+              canEdit={canEditBid}
             />
           )}
 
@@ -950,9 +972,10 @@ export default function RFPDetail({ rfpId, onBack, branding = {}, isDark = false
             resolving={resolving}
             onResolve={handleResolve}
             onJump={scrollToSection}
+            canEdit={canEditBid}
           />
 
-          <BrainDumpPanel notes={wholeRfpNotes} expanded={brainDumpExpanded} onToggle={() => setBrainDumpExpanded((v) => !v)} text={brainDumpText} onTextChange={setBrainDumpText} saving={isSavingBrainDump} onSave={handleSaveBrainDump} onDeleteNote={handleDeleteNote} />
+          <BrainDumpPanel canEdit={canEditBid} notes={wholeRfpNotes} expanded={brainDumpExpanded} onToggle={() => setBrainDumpExpanded((v) => !v)} text={brainDumpText} onTextChange={setBrainDumpText} saving={isSavingBrainDump} onSave={handleSaveBrainDump} onDeleteNote={handleDeleteNote} />
 
           <div className="card mb-6 p-4">
             <div className="flex flex-col sm:flex-row gap-3">
@@ -989,10 +1012,10 @@ export default function RFPDetail({ rfpId, onBack, branding = {}, isDark = false
                   {counts.drafted} drafted · {counts.resolved} resolved
                 </p>
               </div>
-              <button type="button" onClick={() => setShowAddSection(true)} className="btn-dark text-xs">
+              {canEditBid && <button type="button" onClick={() => setShowAddSection(true)} className="btn-dark text-xs">
                 <Plus className="w-3.5 h-3.5" aria-hidden="true" />
                 <span>Add section</span>
-              </button>
+              </button>}
             </div>
 
             {sections.length === 0 ? (
@@ -1009,6 +1032,7 @@ export default function RFPDetail({ rfpId, onBack, branding = {}, isDark = false
                 return (
                   <SectionCard
                     key={section.id}
+                    canEdit={canEditBid}
                     innerRef={(el) => {
                       sectionRefs.current[section.id] = el;
                     }}
@@ -1062,6 +1086,7 @@ export default function RFPDetail({ rfpId, onBack, branding = {}, isDark = false
                 onExcludeChange={setExcludeFromLearning}
                 saving={isSavingOutcome}
                 onSave={handleSaveOutcome}
+              canEdit={canEditBid}
               />
             </div>
           )}
@@ -1116,6 +1141,7 @@ export default function RFPDetail({ rfpId, onBack, branding = {}, isDark = false
 
       {mainViewTab === 'full-document' && (
         <FullDocumentView
+          canEdit={canEditBid}
           rfp={rfp}
           sections={sections}
           branding={branding}
@@ -1148,9 +1174,9 @@ export default function RFPDetail({ rfpId, onBack, branding = {}, isDark = false
         <OriginalBriefView
           rfp={rfp}
           sections={sorted}
-          onCopy={() => {
-            navigator.clipboard.writeText(briefAsText(rfp, sorted));
-            toast.info('Original brief copied.');
+          onCopy={async () => {
+            if (await copyText(briefAsText(rfp, sorted))) toast.info('Original brief copied.');
+            else toast.error('Your browser blocked copying. Select the text and copy it by hand.');
           }}
         />
       )}

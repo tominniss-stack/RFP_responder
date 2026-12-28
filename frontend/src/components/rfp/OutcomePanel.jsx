@@ -30,6 +30,7 @@ export default function OutcomePanel({
   onExcludeChange,
   saving,
   onSave,
+  canEdit = true,
 }) {
   return (
     <section className="card mb-6" aria-labelledby="outcome-heading">
@@ -43,6 +44,7 @@ export default function OutcomePanel({
         <label className="inline-flex items-center gap-2 text-xs text-ink-muted cursor-pointer">
           <input
             type="checkbox"
+            disabled={!canEdit}
             checked={Boolean(excludeFromLearning)}
             onChange={(e) => onExcludeChange?.(e.target.checked)}
             className="rounded border-border-strong text-accent focus:ring-accent"
@@ -60,8 +62,8 @@ export default function OutcomePanel({
               <button
                 key={opt.id}
                 type="button"
-                role="radio"
-                aria-checked={active}
+                aria-pressed={active}
+                disabled={!canEdit}
                 onClick={() => onSelect(opt.id)}
                 title={opt.desc}
                 className={`px-3 py-1.5 rounded-md text-xs font-semibold border transition-colors ${active ? opt.cls : 'bg-surface text-ink border-border-strong hover:bg-surface-raised'}`}
@@ -83,6 +85,7 @@ export default function OutcomePanel({
           </p>
           <textarea
             id="outcome-feedback"
+            readOnly={!canEdit}
             rows={3}
             value={feedback}
             onChange={(e) => onFeedbackChange(e.target.value)}
@@ -98,6 +101,7 @@ export default function OutcomePanel({
             </label>
             <select
               id="feedback-category"
+              disabled={!canEdit}
               value={feedbackCategory}
               onChange={(e) => onFeedbackCategoryChange?.(e.target.value)}
               className="input-field text-xs"
@@ -113,6 +117,7 @@ export default function OutcomePanel({
             </label>
             <input
               id="learning-note"
+              readOnly={!canEdit}
               type="text"
               value={learningNote}
               onChange={(e) => onLearningNoteChange?.(e.target.value)}
@@ -123,12 +128,12 @@ export default function OutcomePanel({
         </div>
       </div>
 
-      <div className="flex justify-end mt-4">
+      {canEdit && <div className="flex justify-end mt-4">
         <button type="button" onClick={onSave} disabled={saving} className="btn-dark text-xs">
           {saving ? <Loader2 className="w-3.5 h-3.5 animate-spin" aria-hidden="true" /> : <Save className="w-3.5 h-3.5" aria-hidden="true" />}
           <span>{saving ? 'Saving…' : 'Save outcome'}</span>
         </button>
-      </div>
+      </div>}
     </section>
   );
 }

@@ -40,7 +40,7 @@ def _check_dir_writable(label: str, path: Path) -> Tuple[str, str, str]:
         return ("FAIL", label, f"not writable ({path}): {exc}")
 
 
-def run_checks() -> List[Tuple[str, str, str]]:
+def run_checks(docker: bool = False) -> List[Tuple[str, str, str]]:
     checks: List[Tuple[str, str, str]] = []
     add = lambda level, name, msg: checks.append((level, name, msg))
 
@@ -56,7 +56,9 @@ def run_checks() -> List[Tuple[str, str, str]]:
             __import__(mod)
         except Exception:
             missing.append(mod)
-    if missing:
+    if docker:
+        add("PASS", "Runtime dependencies", "skipped: installed in the image")
+    elif missing:
         add("FAIL", "Runtime dependencies", f"missing: {', '.join(missing)}")
     else:
         add("PASS", "Runtime dependencies", f"{len(required_mods)}/{len(required_mods)} modules importable")
@@ -143,12 +145,15 @@ def run_checks() -> List[Tuple[str, str, str]]:
     db_path = Path(os.environ.get("DATABASE_PATH") or (Path(data_dir) / "rfp_assistant.db" if data_dir else REPO_ROOT / "backend" / "data" / "rfp_assistant.db"))
     up_dir = Path(os.environ.get("UPLOAD_DIR") or (Path(data_dir) / "uploads" if data_dir else REPO_ROOT / "backend" / "data" / "uploads"))
     log_dir = Path(os.environ.get("LOG_DIR") or (Path(data_dir) / "logs" if data_dir else REPO_ROOT / "backend" / "logs"))
-    checks.append(_check_dir_writable("Database directory", db_path.parent))
-    checks.append(_check_dir_writable("Uploads directory", up_dir))
-    checks.append(_check_dir_writable("Logs directory", log_dir))
+    if docker:
+        add("PASS", "Storage directories", f"skipped: {db_path.parent} is inside the container, on the Compose volume")
+    else:
+        checks.append(_check_dir_writable("Database directory", db_path.parent))
+        checks.append(_check_dir_writable("Uploads directory", up_dir))
+        checks.append(_check_dir_writable("Logs directory", log_dir))
 
     # 7. SPA frontend bundle (when SERVE_FRONTEND=1)
-    if os.environ.get("SERVE_FRONTEND", "").strip().lower() in ("1", "true", "yes"):
+    if not docker and os.environ.get("SERVE_FRONTEND", "").strip().lower() in ("1", "true", "yes"):
         explicit = os.environ.get("STATIC_DIR", "").strip()
         candidates = [Path(explicit)] if explicit else [REPO_ROOT / "backend" / "static", REPO_ROOT / "static", REPO_ROOT / "frontend" / "dist"]
         found = next((c for c in candidates if (c / "index.html").is_file()), None)
@@ -173,6 +178,7 @@ def run_checks() -> List[Tuple[str, str, str]]:
 def main() -> int:
     parser = argparse.ArgumentParser(description="Preflight readiness check for RFP Response Assistant.")
     parser.add_argument("--env-file", help="Optional .env file to load before running checks")
+    parser.add_argument("--docker", action="store_true", help="The app will run in Docker: skip checks of packages and folders that are inside the image")
     args = parser.parse_args()
     if args.env_file:
         p = Path(args.env_file)
@@ -181,7 +187,7 @@ def main() -> int:
             return 1
         _load_env_file(p)
 
-    checks = run_checks()
+    checks = run_checks(docker=args.docker)
     fails = 0
     warns = 0
     for level, name, msg in checks:

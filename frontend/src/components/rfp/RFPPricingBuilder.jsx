@@ -1,5 +1,6 @@
 import React, { useState, useEffect, useCallback } from 'react';
 import { FileCheck, Plus, RefreshCw, RotateCcw, Trash2 } from 'lucide-react';
+import ScrollRegion from '../ScrollRegion';
 import { api } from '../../services/api';
 import { useToast } from '../Toast';
 
@@ -296,7 +297,7 @@ export default function RFPPricingBuilder({ rfpId, canEdit = true, rfpValue = nu
             )}
           </div>
         ) : (
-          <div className="overflow-x-auto bg-surface border border-border rounded-lg">
+          <ScrollRegion label="Bid pricing lines" className="bg-surface border border-border rounded-lg">
             <table className="w-full text-left text-xs">
               <thead className="border-b border-border text-ink-muted uppercase tracking-wider">
                 <tr>
@@ -445,7 +446,7 @@ export default function RFPPricingBuilder({ rfpId, canEdit = true, rfpValue = nu
                 })}
               </tbody>
             </table>
-          </div>
+          </ScrollRegion>
         )}
 
         {canEdit && (

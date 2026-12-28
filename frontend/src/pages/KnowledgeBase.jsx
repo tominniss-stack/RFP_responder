@@ -4,6 +4,7 @@ import { api } from '../services/api';
 import { DocumentTypeBadge, OutcomeBadge } from '../components/Badge';
 import MarkdownRenderer from '../components/MarkdownRenderer';
 import Modal from '../components/Modal';
+import { copyText, onTabListKeyDown } from '../utils/ui';
 import { useToast } from '../components/Toast';
 import { useConfirm } from '../components/ConfirmDialog';
 
@@ -13,6 +14,7 @@ const EMPTY_FORM = { title: '', type: 'case_study', outcome: 'n/a', content: '',
 export default function KnowledgeBase({ authStatus = null }) {
   const userRole = authStatus?.user?.role || 'admin';
   const canEditWeights = ['admin', 'brand_lead'].includes(userRole);
+  const canEdit = userRole !== 'viewer';
   const toast = useToast();
   const confirm = useConfirm();
 
@@ -117,6 +119,7 @@ export default function KnowledgeBase({ authStatus = null }) {
     setEditingDocId(null);
     setFormData(EMPTY_FORM);
     setFormError(null);
+    setUploadFileObj(null);
     setInputMode('paste');
     setIsModalOpen(true);
   }
@@ -136,12 +139,14 @@ export default function KnowledgeBase({ authStatus = null }) {
       accreditation_expiry: doc.accreditation_expiry || '',
     });
     setFormError(null);
+    setUploadFileObj(null);
     setInputMode('paste');
     setIsModalOpen(true);
   }
 
   async function handleFileUpload(e) {
     const file = e.target.files?.[0];
+    e.target.value = ''; // so the same file can be chosen again
     if (!file) return;
     const lower = file.name.toLowerCase();
     if (lower.endsWith('.pdf') || lower.endsWith('.docx')) {
@@ -167,7 +172,8 @@ export default function KnowledgeBase({ authStatus = null }) {
 
   async function handleCreateSubmit(e) {
     e.preventDefault();
-    if (!formData.title.trim() || (!uploadFileObj && !formData.content.trim())) {
+    const file = inputMode === 'upload' ? uploadFileObj : null;
+    if (!formData.title.trim() || (!file && !formData.content.trim())) {
       setFormError('Title and content (or a PDF/DOCX file) are required.');
       return;
     }
@@ -177,13 +183,17 @@ export default function KnowledgeBase({ authStatus = null }) {
       if (editingDocId) {
         await api.updateKBDocument(editingDocId, formData);
         toast.success('Document updated and re-indexed.');
-      } else if (uploadFileObj) {
+      } else if (file) {
         const fd = new FormData();
-        fd.append('file', uploadFileObj);
+        fd.append('file', file);
         fd.append('title', formData.title.trim());
         fd.append('type', formData.type);
         fd.append('outcome', formData.outcome);
         fd.append('exclude_from_learning', formData.exclude_from_learning ? 'true' : 'false');
+        fd.append('sector', formData.sector || '');
+        fd.append('client_nameable', formData.client_nameable === false ? 'false' : 'true');
+        fd.append('key_metrics', formData.key_metrics || '');
+        fd.append('accreditation_expiry', formData.accreditation_expiry || '');
         (formData.service_ids || []).forEach((sid) => fd.append('service_ids', String(sid)));
         await api.uploadKBDocument(fd);
         toast.success('Document extracted and indexed.');
@@ -251,8 +261,11 @@ export default function KnowledgeBase({ authStatus = null }) {
     }
   }
 
-  function copyDoc(doc) {
-    navigator.clipboard.writeText(`# ${doc.title}\n\n**Type:** ${doc.type} | **Outcome:** ${doc.outcome}\n\n---\n\n${doc.content}`);
+  async function copyDoc(doc) {
+    if (!(await copyText(`# ${doc.title}\n\n**Type:** ${doc.type} | **Outcome:** ${doc.outcome}\n\n---\n\n${doc.content}`))) {
+      toast.error('Your browser blocked copying. Select the text and copy it by hand.');
+      return;
+    }
     setCopied(true);
     setTimeout(() => setCopied(false), 2500);
     toast.info('Document copied as Markdown.');
@@ -281,10 +294,12 @@ export default function KnowledgeBase({ authStatus = null }) {
           <h1 className="text-2xl sm:text-3xl font-bold text-ink tracking-tight">Knowledge base</h1>
           <p className="text-sm text-ink-muted mt-1">Past proposals, case studies, testimonials and boilerplate — retrieved with outcome-weighted ranking.</p>
         </div>
-        <button type="button" onClick={openCreateModal} className="btn-primary self-start md:self-auto">
-          <Plus className="w-4 h-4" aria-hidden="true" />
-          <span>Add document</span>
-        </button>
+        {canEdit && (
+          <button type="button" onClick={openCreateModal} className="btn-primary self-start md:self-auto">
+            <Plus className="w-4 h-4" aria-hidden="true" />
+            <span>Add document</span>
+          </button>
+        )}
       </div>
 
       <ul className="grid grid-cols-2 sm:grid-cols-4 gap-4 mb-6 list-none p-0 m-0" aria-label="Knowledge base summary">
@@ -304,8 +319,8 @@ export default function KnowledgeBase({ authStatus = null }) {
         })}
       </ul>
 
-      <div role="tablist" aria-label="Knowledge base views" className="flex border-b border-border mb-6 gap-1">
-        <button type="button" role="tab" aria-selected={activeTab === 'catalog'} onClick={() => setActiveTab('catalog')} className={`tab -mb-px flex items-center gap-2 ${activeTab === 'catalog' ? 'tab-active' : ''}`}>
+      <div role="tablist" aria-label="Knowledge base views" onKeyDown={onTabListKeyDown} className="flex border-b border-border mb-6 gap-1 overflow-x-auto">
+        <button type="button" role="tab" aria-selected={activeTab === 'catalog'} tabIndex={activeTab === 'catalog' ? 0 : -1} onClick={() => setActiveTab('catalog')} className={`tab -mb-px flex items-center gap-2 ${activeTab === 'catalog' ? 'tab-active' : ''}`}>
           <BookOpen className="w-4 h-4" aria-hidden="true" />
           <span>Catalogue ({documents.length})</span>
         </button>
@@ -313,6 +328,7 @@ export default function KnowledgeBase({ authStatus = null }) {
           type="button"
           role="tab"
           aria-selected={activeTab === 'inspector'}
+          tabIndex={activeTab === 'inspector' ? 0 : -1}
           onClick={() => {
             setActiveTab('inspector');
             if (inspectorResults.length === 0) runInspectorSearch();
@@ -398,7 +414,7 @@ export default function KnowledgeBase({ authStatus = null }) {
               </div>
               <h2 className="text-xl font-bold text-ink mb-2">The knowledge base is empty</h2>
               <p className="text-sm text-ink-muted max-w-md mx-auto mb-6">Add your own credentials and case studies, or load the sample documents to see retrieval and provenance in action.</p>
-              <div className="flex flex-col sm:flex-row items-center justify-center gap-3">
+              <div className={`flex-col sm:flex-row items-center justify-center gap-3 ${canEdit ? 'flex' : 'hidden'}`}>
                 <button type="button" onClick={openCreateModal} className="btn-primary">
                   Add first document
                 </button>
@@ -438,22 +454,22 @@ export default function KnowledgeBase({ authStatus = null }) {
                           {doc.title}
                         </button>
                       </div>
-                      <div className="flex items-center gap-2 self-end sm:self-start flex-shrink-0">
+                      <div className="flex flex-wrap items-center gap-2 self-end sm:self-start sm:flex-shrink-0">
                         <button type="button" onClick={() => setViewerDoc(doc)} className="btn-secondary text-xs px-2.5 py-1.5">
                           <Eye className="w-3.5 h-3.5" aria-hidden="true" />
                           <span>View</span>
                         </button>
-                        <button type="button" onClick={() => openEditModal(doc)} className="btn-secondary text-xs px-2.5 py-1.5" aria-label={`Edit ${doc.title}`}>
+                        {canEdit && <button type="button" onClick={() => openEditModal(doc)} className="btn-secondary text-xs px-2.5 py-1.5" aria-label={`Edit ${doc.title}`}>
                           <Edit3 className="w-3.5 h-3.5" aria-hidden="true" />
                           <span>Edit</span>
-                        </button>
+                        </button>}
                         <button type="button" onClick={() => openInGoogleDocs(doc)} className="btn-secondary text-xs px-2.5 py-1.5" title="Copies the document and opens a new Google Doc">
                           <ExternalLink className="w-3.5 h-3.5" aria-hidden="true" />
                           <span>Google Docs</span>
                         </button>
-                        <button type="button" onClick={() => handleDelete(doc)} className="btn-icon hover:text-danger" aria-label={`Delete ${doc.title}`}>
+                        {canEdit && <button type="button" onClick={() => handleDelete(doc)} className="btn-icon hover:text-danger" aria-label={`Delete ${doc.title}`}>
                           <Trash2 className="w-4 h-4" aria-hidden="true" />
-                        </button>
+                        </button>}
                       </div>
                     </div>
 
@@ -656,7 +672,7 @@ export default function KnowledgeBase({ authStatus = null }) {
               <span>{viewerDoc.content.split(/\s+/).filter(Boolean).length} words</span>
               {viewerDoc.services?.length > 0 && <span>· {viewerDoc.services.map(getServiceName).join(', ')}</span>}
             </div>
-            <MarkdownRenderer content={viewerDoc.content} />
+            <MarkdownRenderer content={viewerDoc.content} baseLevel={3} />
           </>
         )}
       </Modal>
@@ -668,6 +684,7 @@ export default function KnowledgeBase({ authStatus = null }) {
           setEditingDocId(null);
         }}
         title={editingDocId ? 'Edit knowledge base document' : 'Add knowledge base document'}
+        closeOnScrim={false}
         description="Documents are chunked and indexed for retrieval immediately on save."
         size="lg"
         footer={
@@ -688,16 +705,16 @@ export default function KnowledgeBase({ authStatus = null }) {
             </p>
           )}
 
-          <div role="tablist" aria-label="Input method" className="flex border border-border-strong rounded-md p-1 bg-surface-raised gap-1">
+          {!editingDocId && <div role="tablist" aria-label="Input method" onKeyDown={onTabListKeyDown} className="flex border border-border-strong rounded-md p-1 bg-surface-raised gap-1">
             {[
               { id: 'paste', label: 'Paste text' },
               { id: 'upload', label: 'Upload (.pdf, .docx, .txt, .md)' },
             ].map((m) => (
-              <button key={m.id} type="button" role="tab" aria-selected={inputMode === m.id} onClick={() => setInputMode(m.id)} className={`flex-1 py-1.5 text-xs font-semibold rounded transition-colors ${inputMode === m.id ? 'bg-accent text-accent-ink' : 'text-ink-muted hover:text-ink'}`}>
+              <button key={m.id} type="button" role="tab" aria-selected={inputMode === m.id} tabIndex={inputMode === m.id ? 0 : -1} onClick={() => setInputMode(m.id)} className={`flex-1 py-1.5 text-xs font-semibold rounded transition-colors ${inputMode === m.id ? 'bg-accent text-accent-ink' : 'text-ink-muted hover:text-ink'}`}>
                 {m.label}
               </button>
             ))}
-          </div>
+          </div>}
 
           {inputMode === 'upload' && (
             <div className="border-2 border-dashed border-border-strong rounded-lg p-6 text-center">
@@ -770,15 +787,18 @@ export default function KnowledgeBase({ authStatus = null }) {
             </div>
           </fieldset>
 
-          <div>
-            <div className="flex items-center justify-between mb-1">
-              <label htmlFor="kb-content" className="field-label mb-0">
-                Content <span className="text-danger" aria-hidden="true">*</span>
-              </label>
-              <span className="help-text font-mono">{formData.content.length} chars</span>
+          {/* With a PDF or Word file chosen the text comes from the file, so an empty box must not block saving. */}
+          {!(inputMode === 'upload' && uploadFileObj) && (
+            <div>
+              <div className="flex items-center justify-between mb-1">
+                <label htmlFor="kb-content" className="field-label mb-0">
+                  Content <span className="text-danger" aria-hidden="true">*</span>
+                </label>
+                <span className="help-text font-mono">{formData.content.length} chars</span>
+              </div>
+              <textarea id="kb-content" required aria-required="true" rows={8} placeholder="Paste proposal text, case-study metrics, or boilerplate credentials…" value={formData.content} onChange={(e) => setFormData({ ...formData, content: e.target.value })} className="input-field font-mono leading-relaxed" />
             </div>
-            <textarea id="kb-content" required aria-required="true" rows={8} placeholder="Paste proposal text, case-study metrics, or boilerplate credentials…" value={formData.content} onChange={(e) => setFormData({ ...formData, content: e.target.value })} className="input-field font-mono leading-relaxed" />
-          </div>
+          )}
 
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
             <div>

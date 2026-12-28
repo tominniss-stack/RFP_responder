@@ -54,6 +54,8 @@ def _parse_markdown_body(
 
     for line in lines:
         stripped = line.rstrip()
+        if _re.fullmatch(r"\s*(?:-{3,}|\*{3,}|_{3,})", stripped):
+            stripped = ""  # Google Docs has no request for a line across the page, so leave a gap
 
         # --- Heading detection (# / ## / ### / ####) ---
         heading_style: Optional[str] = None

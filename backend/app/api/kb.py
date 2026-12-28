@@ -115,9 +115,18 @@ async def upload_kb_document(
     title = (fields.get("title") or filename.rsplit(".", 1)[0].replace("_", " ").replace("-", " ")).strip()
 
     exclude_flag = 1 if fields.get("exclude_from_learning", "").lower() in ("1", "true", "yes", "on") else 0
+    nameable = fields.get("client_nameable", "").lower() not in ("0", "false", "no", "off")
+    details = {name: fields.get(name, "").strip() for name in ("sector", "key_metrics", "accreditation_expiry")}
+    for name, value in details.items():
+        limit = next(m.max_length for m in KBDocumentCreate.model_fields[name].metadata if hasattr(m, "max_length"))
+        if len(value) > limit:
+            raise HTTPException(status_code=422, detail=f"{name.replace('_', ' ')} must be {limit} characters or fewer.")
     cur = conn.execute(
-        "INSERT INTO kb_documents (type, title, content, outcome, exclude_from_learning) VALUES (?, ?, ?, ?, ?);",
-        (doc_type, title, text.strip(), outcome, exclude_flag),
+        """
+        INSERT INTO kb_documents (type, title, content, outcome, exclude_from_learning, sector, client_nameable, key_metrics, accreditation_expiry)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?);
+        """,
+        (doc_type, title, text.strip(), outcome, exclude_flag, details["sector"], int(nameable), details["key_metrics"], details["accreditation_expiry"]),
     )
     doc_id = cur.lastrowid
     for sid in dict.fromkeys(service_ids):
@@ -133,6 +142,8 @@ async def upload_kb_document(
         "type": doc_type,
         "outcome": outcome,
         "exclude_from_learning": bool(exclude_flag),
+        "client_nameable": nameable,
+        **details,
         "content_length": len(text),
     }
 
