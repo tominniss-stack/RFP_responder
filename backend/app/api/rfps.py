@@ -168,6 +168,11 @@ def _parse_services_input(
             clean_item = item.strip()
             if clean_item.isdigit():
                 service_ids.append(int(clean_item))
+            elif len(clean_item) > 200:
+                raise HTTPException(
+                    status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                    detail="Service names can be at most 200 characters.",
+                )
             elif clean_item:
                 cur = conn.execute("SELECT id FROM services WHERE name = ? COLLATE NOCASE;", (clean_item,))
                 row = cur.fetchone()
@@ -728,7 +733,8 @@ def update_rfp(
                 (id, sid),
             )
 
-    substantive_fields = {"client_name", "value", "deadline", "budget_type", "budget_notes", "raw_details", "services", "service_ids"}
+    # Everything the client's document or the reviewer shows. Keep in step with bid_content_version().
+    substantive_fields = {"client_name", "value", "date_submitted", "deadline", "budget_type", "budget_notes", "raw_details", "services", "service_ids"}
     if substantive_fields & set(payload.keys()):
         record_rfp_contributor(conn, id, principal, invalidate_approval=True, reason="RFP details edited after approval")
 

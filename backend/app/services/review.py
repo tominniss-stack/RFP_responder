@@ -7,7 +7,7 @@ import sqlite3
 # Only values every role can read. Hashing a hidden field (cost rates, internal notes) would let
 # someone who can't see it test guesses against the fingerprint.
 _BID_FIELDS = (
-    "client_name, value, deadline, budget_type, budget_notes, raw_details, discount_type, discount_value, vat_mode"
+    "client_name, value, date_submitted, deadline, budget_type, budget_notes, raw_details, discount_type, discount_value, vat_mode"
 )
 _SECTION_FIELDS = "id, heading, sort_order, draft_content, final_content"
 _LINE_FIELDS = (

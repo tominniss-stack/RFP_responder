@@ -2,6 +2,8 @@
 misconfigured deployment fails closed.
 """
 
+import io
+import json
 import os
 import re
 import sqlite3
@@ -10,6 +12,7 @@ import sys
 import tempfile
 import tomllib
 import unittest
+import zipfile
 from pathlib import Path
 from unittest.mock import patch
 
@@ -79,6 +82,7 @@ class TestApprovalCoversWhatWasRead(_AppTest):
             "price line": lambda: self.client.put(f"/api/rfps/{rid}/pricing/lines/{line}", json={"override_amount": 1}),
             "discount": lambda: self.client.put(f"/api/rfps/{rid}/pricing/settings", json={"discount_type": "percent", "discount_value": 90}),
             "client name": lambda: self.client.put(f"/api/rfps/{rid}", json={"client_name": "Someone Else"}),
+            "submitted date": lambda: self.client.put(f"/api/rfps/{rid}", json={"date_submitted": "Price now half off"}),
             "new section": lambda: self.client.post(f"/api/rfps/{rid}/sections", json={"heading": "Extra"}),
         }
         for label, edit in edits.items():
@@ -94,6 +98,17 @@ class TestApprovalCoversWhatWasRead(_AppTest):
         self.assertEqual(self.approve(rid, None), 422)
         self.assertEqual(self.approve(rid, self.bid(rid)["content_version"]), 200)
         self.assertEqual(self.bid(rid)["approval_status"], "approved")
+
+    def test_every_detail_shown_to_clients_resets_an_approval(self):
+        self.use_logins("editor", "viewer")
+        rid, _, _ = self._bid_ready_for_review()
+        for change in ({"client_name": "New"}, {"value": 2}, {"deadline": "2027-01-01"}, {"date_submitted": "2027-01-02"}, {"services": [1]}):
+            with self.subTest(change=change):
+                self.login("viewer")
+                self.assertEqual(self.approve(rid, self.bid(rid)["content_version"]), 200)
+                self.login("editor")
+                self.assertEqual(self.client.put(f"/api/rfps/{rid}", json=change).status_code, 200)
+                self.assertEqual(self.bid(rid)["approval_status"], "in_review")
 
     def test_an_edit_while_the_bid_is_loading_makes_its_version_out_of_date(self):
         rid = self.client.post("/api/rfps", json={"client_name": "Before"}).json()["id"]
@@ -228,6 +243,43 @@ class TestBadInputCannotBreakSharedPages(_AppTest):
 
         largest = {"description": "Largest", "unit": "fixed", "master_amount": 1e12, "quantity": 1e6, "line_discount_pct": 33.333}
         self.assertEqual(self.client.post(f"/api/rfps/{rid}/pricing/lines", json=largest).status_code, 201)
+
+    def test_control_characters_do_not_stop_the_word_export(self):
+        self.client.put("/api/settings", json={"doc_footer_text": "Foot\x00er"})
+        rid = self.client.post("/api/rfps", json={"client_name": "Har\x0bbour", "services": ["Des\x01ign"]}).json()["id"]
+        sid = self.client.post(f"/api/rfps/{rid}/sections", json={"heading": "Sco\x00pe"}).json()["id"]
+        self.client.put(f"/api/rfps/{rid}/sections/{sid}", json={"final_content": "Page one\x0c| a |\x00\n|---|\n| b\x07 |"})
+        res = self.client.get(f"/api/rfps/{rid}/export/docx")
+        self.assertEqual(res.status_code, 200)
+        with zipfile.ZipFile(io.BytesIO(res.content)) as word:
+            text = word.read("word/document.xml").decode("utf-8")
+        self.assertIn("Harbour", text)
+        self.assertIn("Scope", text)
+
+    def test_long_service_names_and_extreme_weights_are_refused(self):
+        rid = self.client.post("/api/rfps", json={"client_name": "Good"}).json()["id"]
+        self.assertEqual(self.client.put(f"/api/rfps/{rid}", json={"services": ["x" * 201]}).status_code, 422)
+        with app_db.get_db_context() as conn:
+            conn.execute("INSERT INTO services (name) VALUES (?);", ("y" * 500,))  # saved by an older version
+        self.assertEqual(self.client.get("/api/services").status_code, 200)
+        res = self.client.put("/api/settings", content='{"weight_won": 1e999}', headers={"content-type": "application/json"})
+        self.assertEqual(res.status_code, 422)
+        self.assertEqual(self.client.get("/api/settings/bundle").status_code, 200)
+
+    def test_config_import_skips_values_that_would_break_pages(self):
+        before = self.client.get("/api/settings/bundle").json()
+        bundle = (
+            '{"schema_version": %s, "rag_weights": {"weight_won": 1e999}, "services": ["%s", "Import OK"], "price_items": ['
+            '{"description": "Endless", "unit": "fixed", "amount": 1e999}, {"description": "Huge", "unit": "fixed", "amount": 1e300},'
+            '{"description": "Fine", "unit": "fixed", "amount": 10}]}'
+        ) % (json.dumps(before["schema_version"]), "q" * 500)
+        res = self.client.post("/api/settings/bundle", content='{"preview": false, "bundle": %s}' % bundle, headers={"content-type": "application/json"})
+        self.assertEqual((res.status_code, res.json()["applied"]), (200, True))
+        after = self.client.get("/api/settings/bundle").json()
+        self.assertEqual(after["rag_weights"], before["rag_weights"])
+        added = {p["description"] for p in after["price_items"]} - {p["description"] for p in before["price_items"]}
+        self.assertEqual(added, {"Fine"})
+        self.assertEqual(set(after["services"]) - set(before["services"]), {"Import OK"})
 
     def test_rejected_input_is_not_repeated_in_the_error(self):
         res = self.client.post("/api/auth/login", json={"password": "hunter2-hunter2"})  # no email

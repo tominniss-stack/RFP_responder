@@ -28,6 +28,18 @@ from app.services.doc_common import (
 )
 
 
+# Characters a Word file can't hold. They arrive in pasted or generated text.
+_NOT_ALLOWED_IN_WORD = re.compile("[\x00-\x08\x0b\x0c\x0e-\x1f\ud800-\udfff\ufffe\uffff]")
+
+
+def _clean(value: Any) -> Any:
+    return _NOT_ALLOWED_IN_WORD.sub("", value) if isinstance(value, str) else value
+
+
+def _clean_row(row: Any) -> Dict[str, Any]:
+    return {key: _clean(row[key]) for key in row.keys()}
+
+
 def _hex_to_rgb(hex_str: str, fallback=(11, 102, 112)) -> tuple:
     clean = (hex_str or "").strip().lstrip("#")
     if re.fullmatch(r"[0-9a-fA-F]{6}", clean):
@@ -264,6 +276,9 @@ def build_rfp_docx_bytes(
     services_names: List[str],
 ) -> bytes:
     """Render a branded, client-ready .docx proposal in memory."""
+    rfp_row, settings_row = _clean_row(rfp_row), _clean_row(settings_row)
+    sections = [_clean_row(s) for s in sections]
+    services_names = [_clean(name) for name in services_names]
     doc = Document()
     tpl = extract_template_config(settings_row)
     agency_name = tpl["agency_name"]

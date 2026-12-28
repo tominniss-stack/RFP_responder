@@ -397,8 +397,8 @@ class SettingsUpdate(BaseModel):
     google_credentials_path: Optional[str] = None
     system_prompt: Optional[str] = Field(None, min_length=10)
     tone_of_voice_prompt: Optional[str] = Field(None, min_length=10)
-    weight_won: Optional[float] = None
-    weight_lost: Optional[float] = None
+    weight_won: Optional[float] = Field(default=None, ge=0, le=100)
+    weight_lost: Optional[float] = Field(default=None, ge=0, le=100)
     hubspot_api_key: Optional[str] = None
     hubspot_portal_id: Optional[str] = None
     agency_name: Optional[str] = Field(None, max_length=120)
@@ -485,7 +485,8 @@ class ServiceUpdate(ServiceBase):
     pass
 
 
-class ServiceResponse(ServiceBase):
+class ServiceResponse(BaseModel):
+    name: str
     id: int = Field(..., description="Unique service identifier")
 
     model_config = ConfigDict(from_attributes=True)
