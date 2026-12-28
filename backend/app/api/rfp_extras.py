@@ -521,7 +521,7 @@ def set_rfp_approval(
                 contribs = set()
         if last_editor:
             contribs.add(last_editor)
-        if principal.email.lower() in contribs:
+        if contribs & {principal.email.lower(), principal.identity.lower()}:
             raise HTTPException(
                 status_code=status.HTTP_403_FORBIDDEN,
                 detail="Segregation of duties: another reviewer, brand lead, or admin must approve changes you contributed to.",

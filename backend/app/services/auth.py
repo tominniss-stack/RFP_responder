@@ -24,6 +24,7 @@ import sqlite3
 import time
 import urllib.error
 import urllib.request
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from typing import Any, Dict, List, Optional, Tuple
 
@@ -70,6 +71,11 @@ class Principal:
     role: str
     provider: str
     external_sub: Optional[str] = None
+
+    @property
+    def identity(self) -> str:
+        """What stays the same for this person. With company sign-in, their email address can change."""
+        return f"{self.provider}:{self.external_sub}" if self.external_sub else self.email
 
     def to_dict(self) -> Dict[str, Any]:
         return {
@@ -137,16 +143,21 @@ def is_sso_configured(mode: Optional[str] = None) -> bool:
 _SCRYPT_N, _SCRYPT_R, _SCRYPT_P = 2**14, 8, 5
 _SCRYPT_PREFIX = f"scrypt${_SCRYPT_N}${_SCRYPT_R}${_SCRYPT_P}$"
 _OLD_SCRYPT_PREFIX = "scrypt$16384$8$1$"  # used before, with a fifth of the work
+# Each check takes 16 MB, and Linux keeps that much for every thread that has ever made one. So a rush of
+# sign-ins queues for the same few threads instead of filling a small server.
+_SCRYPT_THREADS = ThreadPoolExecutor(max_workers=4, thread_name_prefix="scrypt")
 
 
 def _scrypt_derive(
     password: str, salt: bytes, n: int = _SCRYPT_N, r: int = _SCRYPT_R, p: int = _SCRYPT_P, dklen: int = 32
 ) -> bytes:
     if hasattr(hashlib, "scrypt"):
-        return hashlib.scrypt(password.encode("utf-8"), salt=salt, n=n, r=r, p=p, dklen=dklen)
+        return _SCRYPT_THREADS.submit(
+            hashlib.scrypt, password.encode("utf-8"), salt=salt, n=n, r=r, p=p, dklen=dklen
+        ).result()
     from cryptography.hazmat.primitives.kdf.scrypt import Scrypt
     kdf = Scrypt(salt=salt, length=dklen, n=n, r=r, p=p)
-    return kdf.derive(password.encode("utf-8"))
+    return _SCRYPT_THREADS.submit(kdf.derive, password.encode("utf-8")).result()
 
 
 def hash_password(password: str) -> str:
@@ -480,7 +491,7 @@ def enforce_endpoint_rate_limit(
     except ValueError:
         limit = default_limit
     now = time.time()
-    bucket = f"rl:{action}:{principal.email.lower()}"
+    bucket = f"rl:{action}:{principal.identity.lower()}"
     try:
         cnt = conn.execute(
             "SELECT COUNT(*) FROM rate_limit_events WHERE bucket = ? AND created_at > ?;",
@@ -788,6 +799,8 @@ def get_current_principal(
     sub = str(claims.get("sub", ""))
     email = str(claims.get("email") or claims.get("preferred_username") or sub or "unknown")
     full_name = str(claims.get("name") or email)
+    if str(claims.get("email_verified", "")).lower() == "false":
+        email = f"{email} (unverified)"  # it may be a colleague's, so never show or record it as if it were theirs
     role = resolve_sso_role(claims, mode)
     if role is None:
         raise HTTPException(
@@ -840,7 +853,7 @@ def record_rfp_contributor(
         contribs = {str(e).strip().lower() for e in json.loads(cur_c[0] or "[]") if str(e).strip()}
     except Exception:
         contribs = set()
-    contribs.add(actor.email.lower())
+    contribs |= {actor.email.lower(), actor.identity.lower()}
     conn.execute(
         "UPDATE rfps SET last_edited_by = ?, contributors_json = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?;",
         (actor.email, json.dumps(sorted(contribs)), rfp_id),

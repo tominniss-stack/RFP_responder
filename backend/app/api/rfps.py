@@ -1015,32 +1015,9 @@ def update_section(
         changed_fields = [f for f in client_visible_fields if f in payload and _norm(payload[f]) != _norm(section[f])]
         if changed_fields:
             changed_label = ", ".join(changed_fields)
-            import json as _json
-            cur_c = conn.execute("SELECT COALESCE(contributors_json, '[]') FROM rfps WHERE id = ?;", (id,)).fetchone()
-            try:
-                contribs = set(_json.loads(cur_c[0] or "[]")) if cur_c else set()
-            except Exception:
-                contribs = set()
-            if principal.email:
-                contribs.add(principal.email.lower())
-            conn.execute(
-                "UPDATE rfps SET last_edited_by = ?, contributors_json = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?;",
-                (principal.email, _json.dumps(sorted(contribs)), id),
+            record_rfp_contributor(
+                conn, id, principal, invalidate_approval=True, reason=f"Section #{section_id} {changed_label} edited after approval"
             )
-            rfp_app = conn.execute("SELECT approval_status FROM rfps WHERE id = ?;", (id,)).fetchone()
-            if rfp_app and rfp_app["approval_status"] == "approved":
-                conn.execute(
-                    "UPDATE rfps SET approval_status = 'in_review', approved_by = '', approved_at = NULL, updated_at = CURRENT_TIMESTAMP WHERE id = ?;",
-                    (id,),
-                )
-                record_audit_event(
-                    conn,
-                    principal,
-                    "rfp.approval_invalidated",
-                    "rfp",
-                    str(id),
-                    f"Section #{section_id} {changed_label} edited after approval",
-                )
             record_audit_event(conn, principal, "rfp.section_edit", "rfp_section", str(section_id), f"Updated section {changed_label} in RFP #{id}")
         conn.commit()
 

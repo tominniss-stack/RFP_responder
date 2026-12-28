@@ -19,6 +19,7 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, JSONResponse
 
+from app.body_limit import BodyLimitMiddleware
 from app.database import init_db, get_db_connection
 from app.schemas import HealthResponse
 from app.services.auth import Principal, SESSION_COOKIE_NAME, get_auth_mode, get_current_principal
@@ -102,6 +103,8 @@ def _allowed_origins() -> list:
     return origins
 
 
+# Added first, so it runs last: a refusal still gets the headers added below.
+app.add_middleware(BodyLimitMiddleware)
 app.add_middleware(
     CORSMiddleware,
     allow_origins=_allowed_origins(),

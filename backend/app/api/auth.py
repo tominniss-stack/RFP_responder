@@ -441,6 +441,9 @@ def delete_user(
     principal: Principal = Depends(require_roles("admin")),
     conn: sqlite3.Connection = Depends(get_db),
 ):
+    # Nobody else can be removed between the check for the last administrator and the deletion.
+    conn.commit()
+    conn.execute("BEGIN IMMEDIATE;")
     target = conn.execute("SELECT id, email, role FROM users WHERE id = ?;", (user_id,)).fetchone()
     if not target:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="User not found.")
