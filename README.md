@@ -117,7 +117,7 @@ An automated check of every page and dialog, in both light and dark themes, find
 
 <p align="center">
   <img src="docs/screenshots/kb-light.png" alt="The knowledge base of past proposals, case studies and standard wording, in the light theme" width="49%">
-  <img src="docs/screenshots/settings-dark.png" alt="The settings page in the dark theme" width="49%">
+  <img src="docs/screenshots/settings-dark.png" alt="The settings page in the dark theme, where you choose the AI for each job" width="49%">
 </p>
 
 ## Running the tests
