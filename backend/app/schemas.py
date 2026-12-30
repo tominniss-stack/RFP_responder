@@ -477,6 +477,11 @@ class SettingsUpdate(BaseModel):
         )
         if not v.startswith(allowed):
             raise ValueError("Logo must be a base64 PNG, JPEG, WebP, or SVG image data URI.")
+        from app.services.doc_common import MAX_LOGO_PIXELS, raster_logo_size
+
+        size = raster_logo_size(v)
+        if size and size[0] * size[1] > MAX_LOGO_PIXELS:
+            raise ValueError("This image is too big. Use one no larger than 4000 × 4000 pixels.")
         return v
 
     @field_validator("accent_color", "accent_dark_color", "danger_color", "warning_color", "success_color")

@@ -32,11 +32,11 @@ from reportlab.platypus import (
 
 from app.services.doc_common import (
     build_legal_footer_line,
-    decode_raster_data_uri,
     decode_svg_data_uri,
     extract_template_config,
     format_section_heading,
     format_uk_date,
+    pdf_logo,
     resolve_template_tokens,
 )
 
@@ -59,7 +59,7 @@ def _inline_md_to_rl(text: str) -> str:
 
 def _fit_image_dims(data_uri: str, max_w_pt: float, max_h_pt: float):
     """Return (kind, obj, width_pt, height_pt) for PNG/JPEG or SVG vector data URIs."""
-    buf = decode_raster_data_uri(data_uri)
+    buf = pdf_logo(data_uri)
     if buf:
         try:
             reader = ImageReader(buf)
@@ -338,7 +338,7 @@ class _TemplateCanvas(canvas.Canvas):
 
 def _try_decode_cover_logo(data_uri: str):
     """Return a ReportLab Image/Drawing flowable for PNG, JPEG, or SVG data URIs."""
-    buf = decode_raster_data_uri(data_uri)
+    buf = pdf_logo(data_uri)
     if buf:
         try:
             img = Image(buf, width=28 * mm, height=20 * mm, kind="proportional")

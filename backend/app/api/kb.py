@@ -5,6 +5,7 @@ from email import policy
 import sqlite3
 from typing import List, Optional
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
+from starlette.concurrency import run_in_threadpool
 
 from app.database import get_db
 from app.schemas import (
@@ -36,26 +37,8 @@ def seed_kb_documents(conn: sqlite3.Connection = Depends(get_db)):
     return {"inserted": after - before, "total": after}
 
 
-@router.post("/upload", status_code=status.HTTP_201_CREATED)
-async def upload_kb_document(
-    request: Request,
-    conn: sqlite3.Connection = Depends(get_db),
-    principal: Principal = Depends(get_current_principal),
-):
-    """Upload a .pdf, .docx, .txt, or .md file directly into the Knowledge Base."""
-    enforce_endpoint_rate_limit(conn, principal, "upload_kb", "UPLOAD_RATE_LIMIT_PER_MIN", 20)
-    content_type = request.headers.get("content-type", "")
-    if "multipart/form-data" not in content_type:
-        raise HTTPException(status_code=400, detail="Expected multipart/form-data upload.")
-
-    max_bytes = 25 * 1024 * 1024
-    content_length = request.headers.get("content-length")
-    if content_length and content_length.isdigit() and int(content_length) > max_bytes:
-        raise HTTPException(status_code=413, detail="Upload exceeds maximum allowed size (25 MB).")
-    body = await request.body()
-    if len(body) > max_bytes:
-        raise HTTPException(status_code=413, detail="Upload exceeds maximum allowed size (25 MB).")
-
+def _read_form(content_type: str, body: bytes):
+    """The fields, file name, file and service ids of a multipart upload."""
     header_bytes = f"Content-Type: {content_type}\r\n\r\n".encode("utf-8")
     msg = email.message_from_bytes(header_bytes + body, policy=policy.default)
 
@@ -76,21 +59,48 @@ async def upload_kb_document(
                 service_ids.append(int(val))
         elif name:
             fields[name] = payload.decode("utf-8", errors="replace").strip()
+    return fields, filename, file_bytes, service_ids
+
+
+@router.post("/upload", status_code=status.HTTP_201_CREATED)
+async def upload_kb_document(
+    request: Request,
+    conn: sqlite3.Connection = Depends(get_db),
+    principal: Principal = Depends(get_current_principal),
+):
+    """Upload a .pdf, .docx, .txt, or .md file directly into the Knowledge Base."""
+    enforce_endpoint_rate_limit(conn, principal, "upload_kb", "UPLOAD_RATE_LIMIT_PER_MIN", 20)
+    content_type = request.headers.get("content-type", "")
+    if "multipart/form-data" not in content_type:
+        raise HTTPException(status_code=400, detail="Expected multipart/form-data upload.")
+
+    max_bytes = 25 * 1024 * 1024
+    content_length = request.headers.get("content-length")
+    if content_length and content_length.isdigit() and int(content_length) > max_bytes:
+        raise HTTPException(status_code=413, detail="Upload exceeds maximum allowed size (25 MB).")
+    body = await request.body()
+    if len(body) > max_bytes:
+        raise HTTPException(status_code=413, detail="Upload exceeds maximum allowed size (25 MB).")
+
+    # Reading the form and the file happen off the main loop, so nobody else waits for them.
+    fields, filename, file_bytes, service_ids = await run_in_threadpool(_read_form, content_type, body)
 
     if not filename or not file_bytes:
         raise HTTPException(status_code=400, detail="A document file is required.")
 
     lower_fn = filename.lower()
-    from app.services.ingestion import extract_from_pdf, extract_from_docx
+    from app.services.ingestion import ReaderBusy, read_document_text
     try:
         if lower_fn.endswith(".pdf"):
-            text = extract_from_pdf(file_bytes)
+            text = await run_in_threadpool(read_document_text, file_bytes, "pdf")
         elif lower_fn.endswith(".docx"):
-            text = extract_from_docx(file_bytes)
+            text = await run_in_threadpool(read_document_text, file_bytes, "docx")
         elif lower_fn.endswith((".txt", ".md", ".markdown")):
             text = file_bytes.decode("utf-8", errors="replace").strip()
         else:
             raise HTTPException(status_code=400, detail="Supported formats: .pdf, .docx, .txt, .md")
+    except ReaderBusy as exc:
+        raise HTTPException(status_code=503, detail=str(exc), headers={"Retry-After": "30"})
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc))
 

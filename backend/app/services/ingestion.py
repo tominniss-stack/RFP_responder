@@ -8,9 +8,14 @@ Implements:
 """
 
 import io
+import json
+import logging
 import os
 from pathlib import Path
 import re
+import subprocess
+import sys
+import threading
 import time
 from typing import Any, Dict, List, Optional, Union
 try:
@@ -34,6 +39,80 @@ def _default_upload_dir() -> Path:
 
 UPLOAD_DIR = _default_upload_dir()
 MAX_PDF_PAGES = 150
+
+logger = logging.getLogger(__name__)
+
+
+def _env_int(name: str, default: int) -> int:
+    try:
+        return max(1, int(os.getenv(name, "").strip()))
+    except ValueError:
+        return default
+
+
+# A few KB of PDF or Word can be built to unpack into gigabytes, or into millions of empty
+# shapes or paragraphs. Each upload is read in a separate process with its own memory and time
+# limits, so a file like that only ends that process: the app, and everyone using it, carry on.
+READ_TIMEOUT_SECONDS = _env_int("DOCUMENT_READ_TIMEOUT_SECONDS", 90)
+READ_MEMORY_MB = _env_int("DOCUMENT_READ_MEMORY_MB", 768)
+READ_WAIT_SECONDS = 30
+TOO_COMPLEX = (
+    "This document is too large or complex to read. "
+    "Try saving it again as a smaller file, or split it into parts."
+)
+_READ_PLACES = threading.BoundedSemaphore(_env_int("DOCUMENT_READS_AT_ONCE", 2))
+_READER = Path(__file__).resolve().with_name("document_reader.py")
+
+
+class ReaderBusy(RuntimeError):
+    """Every place for reading a document stayed taken while we waited."""
+
+
+def _out_of_memory(exc: Optional[BaseException]) -> bool:
+    """True for running out of memory, also when the PDF library has wrapped it in its own error."""
+    for _ in range(10):
+        if exc is None:
+            return False
+        if isinstance(exc, MemoryError) or any(isinstance(arg, MemoryError) for arg in exc.args):
+            return True
+        exc = exc.__cause__ or exc.__context__
+    return False
+
+
+def read_document_text(file_bytes: bytes, kind: str) -> str:
+    """Text of an uploaded "pdf" or "docx", read in a limited process of its own.
+
+    Raises ValueError, with a message for the person, when the file can't be read, and
+    ReaderBusy when other uploads are using every place for too long.
+    """
+    if kind not in ("pdf", "docx"):
+        raise ValueError("Failed to parse document: only .pdf and .docx are supported")
+    if not _READ_PLACES.acquire(timeout=READ_WAIT_SECONDS):
+        raise ReaderBusy("Other documents are being read right now. Please try again in a minute.")
+    try:
+        done = subprocess.run(
+            [sys.executable, "-I", str(_READER), kind, str(READ_MEMORY_MB), str(READ_TIMEOUT_SECONDS)],
+            input=file_bytes,
+            capture_output=True,
+            timeout=READ_TIMEOUT_SECONDS,
+            # Only what Python needs: the reader never sees the app's keys or settings.
+            env={"PATH": os.environ.get("PATH", "/usr/local/bin:/usr/bin:/bin"), "LANG": "C.UTF-8"},
+        )
+    except subprocess.TimeoutExpired:
+        logger.warning("Stopped reading a %s upload after %s seconds", kind, READ_TIMEOUT_SECONDS)
+        raise ValueError(TOO_COMPLEX) from None
+    finally:
+        _READ_PLACES.release()
+    try:
+        reply = json.loads(done.stdout)
+    except ValueError:
+        reply = None
+    if done.returncode != 0 or not isinstance(reply, dict):
+        logger.warning("Reading a %s upload ended early (exit %s)", kind, done.returncode)
+        raise ValueError(TOO_COMPLEX)
+    if "error" in reply:
+        raise ValueError(str(reply["error"]))
+    return str(reply.get("text") or "")
 
 
 def extract_from_pdf(file_input: Union[bytes, io.BytesIO, str, Path]) -> str:
@@ -76,8 +155,9 @@ def extract_from_pdf(file_input: Union[bytes, io.BytesIO, str, Path]) -> str:
                                 divider = "| " + " | ".join(["---"] * cols) + " |"
                                 tbl_lines.insert(1, divider)
                             table_entries.append((float(ft.bbox[1]), float(ft.bbox[3]), "\n".join(tbl_lines)))
-                except Exception:
-                    pass
+                except Exception as exc:
+                    if _out_of_memory(exc):  # unlike an unreadable part, this cannot be skipped
+                        raise
 
                 # 2. Interleave cropped text bands around tables in reading order
                 page_content = []
@@ -94,8 +174,9 @@ def extract_from_pdf(file_input: Union[bytes, io.BytesIO, str, Path]) -> str:
                                 seg = page.crop((0, band_top, p_width, band_bot)).extract_text(layout=False) or ""
                                 if seg.strip():
                                     page_content.append(seg.strip())
-                            except Exception:
-                                pass
+                            except Exception as exc:
+                                if _out_of_memory(exc):  # unlike an unreadable part, this cannot be skipped
+                                    raise
                         page_content.append(md_tbl)
                         cursor_y = max(cursor_y, y1)
                     if p_height - cursor_y > 1.0:
@@ -103,8 +184,9 @@ def extract_from_pdf(file_input: Union[bytes, io.BytesIO, str, Path]) -> str:
                             tail = page.crop((0, cursor_y, p_width, p_height)).extract_text(layout=False) or ""
                             if tail.strip():
                                 page_content.append(tail.strip())
-                        except Exception:
-                            pass
+                        except Exception as exc:
+                            if _out_of_memory(exc):  # unlike an unreadable part, this cannot be skipped
+                                raise
                 else:
                     try:
                         text = page.extract_text(layout=False) or ""
@@ -131,14 +213,18 @@ def extract_from_pdf(file_input: Union[bytes, io.BytesIO, str, Path]) -> str:
                                         promoted_lines.append(line_txt)
                                 text = "\n".join(promoted_lines) or text
                             page_content.append(text.strip())
-                    except Exception:
-                        pass
+                    except Exception as exc:
+                        if _out_of_memory(exc):  # unlike an unreadable part, this cannot be skipped
+                            raise
 
                 if page_content:
                     extracted_pages.append("\n\n".join(page_content))
+                page.close()  # let go of this page's shapes before reading the next
     except ValueError:
         raise
     except Exception as exc:
+        if _out_of_memory(exc):
+            raise ValueError(TOO_COMPLEX) from None
         raise ValueError(f"Corrupted or invalid PDF file: {exc}") from exc
 
     res = "\n\n".join(extracted_pages)
@@ -429,11 +515,11 @@ def ingest_document(file_bytes: bytes, filename: str) -> List[Dict[str, Any]]:
     raw_text = ""
 
     if lower_name.endswith(".pdf"):
-        raw_text = extract_from_pdf(file_bytes)
+        raw_text = read_document_text(file_bytes, "pdf")
         if not raw_text.strip():
             raise ValueError("Document contains no readable text")
     elif lower_name.endswith(".docx"):
-        raw_text = extract_from_docx(file_bytes)
+        raw_text = read_document_text(file_bytes, "docx")
         if not raw_text.strip():
             raise ValueError("Document contains no readable text")
     else:

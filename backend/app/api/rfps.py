@@ -16,6 +16,7 @@ logger = logging.getLogger(__name__)
 from fastapi import APIRouter, Depends, HTTPException, Request, Response, status
 from fastapi.responses import JSONResponse
 from pydantic import ValidationError
+from starlette.concurrency import run_in_threadpool
 
 from app.database import get_db
 from app.schemas import (
@@ -39,6 +40,7 @@ from app.schemas import (
     DraftGenerateResponse,
 )
 from app.services.ingestion import (
+    ReaderBusy,
     ingest_document,
     save_uploaded_file,
     split_text_into_sections,
@@ -63,9 +65,6 @@ def _provider_error(exc: LLMProviderError) -> HTTPException:
 async def parse_multipart_or_json(request: Request):
     """Zero-dependency request parser handling multipart/form-data and JSON payloads."""
     content_type = request.headers.get("content-type", "")
-    fields: Dict[str, Any] = {}
-    filename: Optional[str] = None
-    file_bytes: Optional[bytes] = None
 
     # Enforce 25 MB cap BEFORE parsing either JSON or multipart bodies (guards direct uvicorn deployments)
     max_upload_bytes = 25 * 1024 * 1024
@@ -81,6 +80,14 @@ async def parse_multipart_or_json(request: Request):
             status_code=status.HTTP_413_REQUEST_ENTITY_TOO_LARGE,
             detail="Upload exceeds maximum allowed size (25 MB).",
         )
+    # Reading a large form takes a moment: do it off the main loop, so nobody else waits.
+    return await run_in_threadpool(_parse_body, content_type, body)
+
+
+def _parse_body(content_type: str, body: bytes):
+    fields: Dict[str, Any] = {}
+    filename: Optional[str] = None
+    file_bytes: Optional[bytes] = None
 
     # 1. JSON Payload Check
     if "application/json" in content_type:
@@ -249,9 +256,15 @@ async def upload_rfp(
                 },
             )
 
-        # Parse sections
+        # Parse sections (in a limited process of its own, off the main loop)
         try:
-            sections = ingest_document(file_bytes, filename)
+            sections = await run_in_threadpool(ingest_document, file_bytes, filename)
+        except ReaderBusy as exc:
+            return JSONResponse(
+                status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                content={"error": str(exc), "detail": str(exc)},
+                headers={"Retry-After": "30"},
+            )
         except ValueError as exc:
             return JSONResponse(
                 status_code=status.HTTP_400_BAD_REQUEST,

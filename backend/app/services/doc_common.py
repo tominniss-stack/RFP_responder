@@ -7,7 +7,39 @@ and header/footer image handling consistent across export formats.
 import base64
 import io
 import re
+import warnings
+from functools import lru_cache
 from typing import Any, Dict, Optional, Tuple
+
+from PIL import Image
+
+# A small image file can be built to unpack into hundreds of megabytes: a 410 KB logo of
+# 12,000 x 12,000 pixels needs over 400 MB each time a PDF is made. Logos are checked when they
+# are saved (schemas.py); this also refuses anything bigger that arrives another way, such as an
+# image inside an SVG, or a logo saved before that check. Pillow refuses images over twice this.
+MAX_LOGO_PIXELS = 16_000_000
+# The PDF library needs about 22 bytes per pixel to place a picture, and a logo is drawn only a
+# few centimetres wide, so bigger logos are shrunk to this many pixels first (once, then reused).
+LOGO_PIXELS_IN_PDF = 1500
+Image.MAX_IMAGE_PIXELS = MAX_LOGO_PIXELS // 2
+warnings.filterwarnings("ignore", category=Image.DecompressionBombWarning)
+
+
+def raster_logo_size(data_uri: str) -> Optional[Tuple[int, int]]:
+    """Width and height of a PNG, JPEG or WebP data URI, read from its header only.
+
+    None when it isn't a raster image or can't be read. Too many pixels to even open
+    counts as (MAX_LOGO_PIXELS + 1, 1).
+    """
+    if not data_uri.startswith(("data:image/png;base64,", "data:image/jpeg;base64,", "data:image/webp;base64,")):
+        return None
+    try:
+        with Image.open(io.BytesIO(base64.b64decode(data_uri.split(",", 1)[1]))) as img:
+            return img.size
+    except Image.DecompressionBombError:
+        return (MAX_LOGO_PIXELS + 1, 1)
+    except Exception:
+        return None
 
 
 # Matches top-level numbering like "1. ", "1.0 ", "2) ", "Section 3: ", "04 - "
@@ -169,6 +201,31 @@ def decode_raster_data_uri(data_uri: str) -> Optional[io.BytesIO]:
         return io.BytesIO(img_bytes)
     except Exception:
         return None
+
+
+@lru_cache(maxsize=8)
+def _pdf_logo_bytes(data_uri: str) -> Optional[bytes]:
+    buf = decode_raster_data_uri(data_uri)
+    if buf is None:
+        return None
+    try:
+        with Image.open(buf) as img:
+            if max(img.size) <= LOGO_PIXELS_IN_PDF:
+                return buf.getvalue()  # already small: use it as it is
+            img.thumbnail((LOGO_PIXELS_IN_PDF, LOGO_PIXELS_IN_PDF))
+            if img.mode not in ("1", "L", "LA", "P", "RGB", "RGBA"):
+                img = img.convert("RGB")
+            out = io.BytesIO()
+            img.save(out, "PNG")
+            return out.getvalue()
+    except Exception:
+        return None
+
+
+def pdf_logo(data_uri: str) -> Optional[io.BytesIO]:
+    """A PNG or JPEG logo no bigger than a PDF page needs; None for SVG or anything unreadable."""
+    logo = _pdf_logo_bytes(data_uri) if data_uri else None
+    return io.BytesIO(logo) if logo else None
 
 
 def decode_svg_data_uri(data_uri: str) -> Optional[io.BytesIO]:
