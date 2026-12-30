@@ -145,8 +145,8 @@ _SCRYPT_N, _SCRYPT_R, _SCRYPT_P = 2**14, 8, 5
 _SCRYPT_PREFIX = f"scrypt${_SCRYPT_N}${_SCRYPT_R}${_SCRYPT_P}$"
 _OLD_SCRYPT_PREFIX = "scrypt$16384$8$1$"  # used before, with a fifth of the work
 # Each check takes 16 MB, and Linux keeps that much for every thread that has ever made one. So a rush of
-# sign-ins queues for the same few threads instead of filling a small server, and excess callers get 503
-# instead of blocking every API worker thread.
+# sign-ins queues for the same few threads instead of filling a small server. Requests over the web are
+# also held at app.password_gate first, so the waiting doesn't use up the threads other requests need.
 _SCRYPT_THREADS = ThreadPoolExecutor(max_workers=4, thread_name_prefix="scrypt")
 _SCRYPT_SEMAPHORE = threading.BoundedSemaphore(8)
 

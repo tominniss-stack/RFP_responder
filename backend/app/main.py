@@ -20,6 +20,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, JSONResponse
 
 from app.body_limit import BodyLimitMiddleware
+from app.password_gate import PasswordGate
 from app.database import init_db, get_db_connection
 from app.schemas import HealthResponse
 from app.services.auth import Principal, SESSION_COOKIE_NAME, get_auth_mode, get_current_principal
@@ -103,7 +104,9 @@ def _allowed_origins() -> list:
     return origins
 
 
-# Added first, so it runs last: a refusal still gets the headers added below.
+# Added first, so they run last: a refusal still gets the headers added below, and only a request
+# that has fully arrived takes a place at the password gate.
+app.add_middleware(PasswordGate)
 app.add_middleware(BodyLimitMiddleware)
 app.add_middleware(
     CORSMiddleware,

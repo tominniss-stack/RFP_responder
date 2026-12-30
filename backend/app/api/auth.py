@@ -263,7 +263,12 @@ def login(
 
     row = conn.execute("SELECT * FROM users WHERE lower(email) = ?;", (email,)).fetchone()
     pw_hash = (row["password_hash"] or "") if row else ""
-    if not verify_login_password(payload.password, pw_hash):
+    try:
+        password_ok = verify_login_password(payload.password, pw_hash)
+    except HTTPException:
+        release_login_attempt(ip, email, reserved, conn, device)  # too busy to check, so it isn't a wrong guess
+        raise
+    if not password_ok:
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Invalid email or password.",
@@ -332,7 +337,12 @@ def change_password(
             detail="Too many wrong passwords. Please wait a few minutes and try again.",
         )
     row = conn.execute("SELECT password_hash FROM users WHERE id = ?;", (principal.user_id,)).fetchone()
-    if not row or not verify_password(payload.current_password, row["password_hash"] or ""):
+    try:
+        password_ok = bool(row) and verify_password(payload.current_password, row["password_hash"] or "")
+    except HTTPException:
+        release_login_attempt(ip, email, reserved, conn, device)  # too busy to check, so it isn't a wrong guess
+        raise
+    if not password_ok:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Your current password is not correct.")
     release_login_attempt(ip, email, reserved, conn, device)
     _require_good_password(payload.new_password, principal.email, principal.full_name)

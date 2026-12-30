@@ -18,6 +18,7 @@ import app.services.auth as auth_service
 from app.api.auth import delete_user
 from app.body_limit import MAX_BODY_BYTES, MAX_SIGNED_OUT_BODY_BYTES
 from app.main import app
+from app.password_gate import PLACES
 from tests.test_review_and_input_safety import PASSWORD, _AppTest
 
 
@@ -252,3 +253,71 @@ class TestPass4SecurityHardening(_AppTest):
                 self.assertEqual(ctx.exception.status_code, 503)
         finally:
             fake_sem.release()
+
+
+class TestBusySignIn(_AppTest):
+    def _busy(self):
+        """Every place for checking a password is taken, by somebody else's sign-ins."""
+
+        class Full:
+            def acquire(self, timeout=None):
+                return False
+
+        return patch.object(auth_service, "_SCRYPT_SEMAPHORE", Full())
+
+    def test_a_busy_sign_in_does_not_count_as_a_wrong_password(self):
+        self.use_logins("editor")
+        self.client.cookies.clear()
+        sign_in = lambda: self.client.post("/api/auth/login", json={"email": "editor@ex.com", "password": PASSWORD}).status_code
+        with self._busy():
+            replies = [sign_in() for _ in range(9)]
+        self.assertEqual(replies, [503] * 9)
+        self.assertEqual(sign_in(), 200)
+
+    def test_a_busy_password_change_does_not_count_either(self):
+        self.use_logins("editor")
+        self.login("editor")
+        change = lambda: self.client.post(
+            "/api/auth/password", json={"current_password": PASSWORD, "new_password": "copper violin harbour"}
+        ).status_code
+        with self._busy():
+            replies = [change() for _ in range(9)]
+        self.assertEqual(replies, [503] * 9)
+        self.assertEqual(change(), 200)
+
+    def test_people_who_are_signed_in_can_carry_on_during_a_flood_of_sign_ins(self):
+        import httpx
+
+        self.use_logins()
+        self.login("admin")
+        cookies = dict(self.client.cookies)
+
+        def slow_scrypt(*args, **kwargs):
+            time.sleep(0.4)
+            return bytes(32)
+
+        async def scenario():
+            transport = httpx.ASGITransport(app=app, client=("192.0.2.1", 1234))
+            async with httpx.AsyncClient(transport=transport, base_url="http://testserver", cookies=cookies) as client:
+                async def attacker(i):
+                    res = await client.post(
+                        "/api/auth/login",
+                        json={"email": f"n{i}@x.test", "password": "wrong one"},
+                        headers={"X-Forwarded-For": f"203.0.113.{i}"},
+                    )
+                    return res.status_code
+
+                flood = [asyncio.create_task(attacker(i)) for i in range(1, 121)]
+                await asyncio.sleep(0.5)
+                started = time.monotonic()
+                pages = [(await client.get(path)).status_code for path in ("/api/health", "/api/rfps", "/api/auth/status")]
+                waited = time.monotonic() - started
+                replies = await asyncio.gather(*flood)
+                return pages, waited, replies
+
+        with patch.dict(os.environ, {"TRUST_PROXY": "1"}), patch.object(auth_service.hashlib, "scrypt", slow_scrypt):
+            pages, waited, replies = asyncio.run(scenario())
+        self.assertEqual(pages, [200, 200, 200])
+        self.assertLess(waited, 1.5)
+        self.assertEqual(set(replies), {401, 503})
+        self.assertGreaterEqual(replies.count(401), PLACES)
