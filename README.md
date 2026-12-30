@@ -4,124 +4,142 @@
 [![License: MIT](https://img.shields.io/badge/License-MIT-0B6670.svg)](LICENSE)
 [![WCAG 2.2 AA](https://img.shields.io/badge/a11y-WCAG%202.2%20AA%20%C2%B7%200%20axe%20violations-0B6670.svg)](docs/TESTING.md#accessibility-audit)
 
-An internal tool for a fictional digital agency — **Another Marketing Agency** — that turns an incoming RFP (PDF or DOCX) into a first-draft proposal. It parses the brief into sections, classifies each one, pulls exact pricing and past-proposal evidence from a knowledge base, drafts a response with an LLM, flags every gap it can't fill as an open question, and exports the result to Google Docs with the gaps anchored as comments.
+When a client sends a request for proposal (an RFP), someone has to read it, work out what each part is asking for, find the right prices and past work, and write a reply. This app does the first draft of that for an agency.
 
-The design bias throughout is **never guess**: pricing is injected verbatim from a structured price list or marked as a gap, and the engine that produced each draft (Claude, Gemini or the deterministic mock) is always reported to the user.
+You upload the client's brief as a PDF or Word file. The app splits it into sections, writes a draft answer for each one using your price list and past proposals, and lists every question it couldn't answer, so a person can fill the gaps. When the bid is ready, you export it as a Word file, a PDF or a Google Doc.
+
+The app never guesses. If it doesn't have a price or a piece of evidence, it says so in the draft instead of making one up. It also shows which AI wrote each draft.
+
+The agency in the sample data, Another Marketing Agency, is made up, and so are its clients.
 
 <p align="center">
-  <img src="docs/screenshots/rfp-detail-light.png" alt="RFP detail view, light theme — section cards with classification, provenance chips and open-gap resolution panel" width="49%">
-  <img src="docs/screenshots/tracker-dark.png" alt="RFP tracker, dark theme — pipeline summary cards and proposal table" width="49%">
+  <img src="docs/screenshots/rfp-detail-light.png" alt="A bid in the light theme: each section of the brief with its draft answer and the questions still to answer" width="49%">
+  <img src="docs/screenshots/tracker-dark.png" alt="The list of bids in the dark theme, with totals at the top" width="49%">
 </p>
 
 ---
 
 ## What it does
 
-| Stage | Behaviour |
+- **Reads the brief.** Upload a PDF or Word file, or type a bid in by hand. The app splits it into sections using the document's headings.
+- **Sorts each section.** Each one is marked as pricing, standard company wording, strategy, compliance, or missing information. You can change any of these.
+- **Writes first drafts.** For each section, the AI uses, in this order: notes from the account manager, the exact prices for the services involved, your past proposals and standard wording. Proposals you won count for more than ones you lost. Each draft records what it was based on.
+- **Flags what's missing.** Where it lacks a fact, the draft says `[MORE INFO REQUIRED: …]` and adds an open question. Answer the question, and the app can rewrite that section.
+- **Prices each bid.** Start from your standard price list, then adjust rates or add discounts for this client.
+- **Gets bids reviewed.** Colleagues can comment, and you can require someone else to approve a bid before it can be exported.
+- **Exports.** Download a branded Word file or PDF, or send it to Google Docs with each open question attached as a comment. Google Docs export runs in a practice mode until you connect a Google account.
+- **Learns from results.** Mark each bid as won or lost. Future drafts lean on what won.
+- **Uses your branding.** Your logos, colours, fonts and document layout.
+- **Connects to your CRM.** It can pull deal details from HubSpot, Salesforce, Pipedrive or Zoho. Until you add a key, it only shows what it would do.
+- **Keeps confidential bids private.** A bid can be locked so it only uses an AI running on your own computer or server.
+
+## Which AI it uses
+
+You choose in Settings: Claude, Gemini, Groq, or a model running on your own computer or server (anything that works like OpenAI's API, such as Ollama or LM Studio). You can use a cheaper model for sorting sections and a stronger one for writing.
+
+With no AI keys at all, the app uses a built-in practice engine. It writes simple placeholder drafts, and labels them clearly, so you can try everything for free.
+
+## Who can do what
+
+People sign in with an email and password, or through your company's sign-in (Clerk, Auth0 or Okta). Each person has one of four roles:
+
+| Role | Can |
 |---|---|
-| **Intake** | Upload `.pdf`/`.docx` or create manually. Sections are split on heading styles, then markdown/numbered headers, then paragraph breaks. |
-| **Classification** | Each section is labelled `pricing`, `boilerplate`, `strategic`, `compliance/admin` or `gap` by the configured LLM. Manual override available. The response carries `X-LLM-Engine` / `X-LLM-Model` headers so the UI can show which engine ran. |
-| **Draft generation** | Per section or batch (*Generate all drafts*). Inputs are combined in strict precedence: section-specific account-manager note → whole-RFP note → exact price items for linked services → outcome-biased RAG over past proposals → boilerplate. Every source is recorded as **provenance**. |
-| **Gap handling** | Missing pricing/evidence inserts a `[MORE INFO REQUIRED: …]` marker and auto-creates an **open question**. Resolving it with evidence clears the marker and lets you regenerate. |
-| **Outcome learning** | Mark proposals won/lost. Retrieval weights won proposals up and lost ones down (`weight_won` / `weight_lost` are tunable in Settings with a live benchmark). |
-| **Export** | Google Docs + Drive API with each unresolved question anchored as a comment. Defaults to a **mock/dry-run mode** that logs the full payload so the pipeline is testable without credentials. |
+| Viewer | Read bids, comment and approve them |
+| Editor | Write and price bids, and add to the knowledge base |
+| Brand lead | Everything an editor can, plus branding, tone of voice, services and the standard price list |
+| Admin | Everything, including people, AI keys and sign-in settings |
 
-## Architecture at a glance
+On your own computer, sign-in is off by default, so you can try the app straight away. When you put it online, sign-in is required: the app won't start without it.
 
-```
-frontend/  React 18 · Vite 6 · Tailwind 3 (CSS-variable design tokens, class-based dark mode)
-backend/   FastAPI · SQLite (WAL, FK on) · zero-dependency LLM clients (urllib) · pure-Python TF-IDF
-           vector store with optional ChromaDB · Google Docs/Drive export (optional google-api-python-client)
-tests/     unittest — 108 backend unit · 210 root integration/adversarial · 79 tiered E2E
-```
+## Try it on your computer
 
-Full detail in [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md). Test strategy in [`docs/TESTING.md`](docs/TESTING.md).
-
-## Quick start
-
-**Prerequisites:** Python 3.11+, Node 22.12+ (24 recommended).
+You need Python 3.11 or newer and Node 22.12 or newer (24 is best).
 
 ```bash
 git clone https://github.com/tominniss-stack/RFP_responder.git
 cd RFP_responder
-./start.sh                 # installs deps, seeds the DB, starts backend :4010 and frontend :3010
+./start.sh
 ```
 
-Open <http://localhost:3010>. The seed includes a fictional service catalogue, price list and three past proposals (two won, one lost) so RAG biasing is observable immediately.
+Then open <http://localhost:3010>. The first run installs everything and adds the sample data: a list of services, a price list and some past proposals, so you can see the drafts using them straight away.
 
-Other launch modes:
+Other ways to start it:
 
 ```bash
-./start.sh --setup-only    # install + seed, don't start servers
-./start.sh --ci            # non-interactive: start, health-check, run tier runner, exit
-./start.sh --port-backend 8000 --port-frontend 5173
-MOCK_LLM=1 ./start.sh      # force the deterministic mock engine regardless of API keys
+./start.sh --setup-only                              # install and add sample data, but don't start
+./start.sh --ci                                      # start, check both parts respond, then stop
+./start.sh --port-backend 8000 --port-frontend 5173  # use different ports
+MOCK_LLM=1 ./start.sh                                # always use the practice engine, even with AI keys
 ```
 
-### Docker (mock-mode demo)
+### Or try it in Docker
 
 ```bash
-docker compose up --build   # frontend on :3010, backend on :4010, MOCK_LLM=1
+docker compose up --build
 ```
 
-For production installs — **single-container Docker**, **Render**, **Railway**, **Fly.io**, **Vercel/Netlify split frontend**, **Linux `systemd`**, **Kubernetes**, **Supabase migration blueprint**, preflight checks, and WAL-safe backups — see [`docs/DEPLOYMENT.md`](docs/DEPLOYMENT.md).
+This runs a demo at <http://localhost:3010> using the practice engine.
 
-## Configuration
+## Putting it online for your team
 
-Everything runtime-configurable lives in **Settings** (persisted in the `settings` table) — no `.env` is required to run.
+[`docs/DEPLOYMENT.md`](docs/DEPLOYMENT.md) explains each way to host it: one Docker container on your own server, Render, Railway, Fly.io, a Linux server without Docker, or Kubernetes. It also covers creating the first admin, backups and checking your setup.
 
-| Setting | Notes |
-|---|---|
-| Classification model / Generation model | Independent. Gemini and Claude models supported; defaults `gemini-2.5-flash` and `claude-sonnet-4-5`. |
-| API keys | Stored server-side; the API returns them **masked** (`••••` + last 4) and ignores a masked value on write, so the UI never round-trips a secret. |
-| System prompt / Tone of voice | Editable with reset-to-default. |
-| Mock Google export | On by default. See *Live export* below. |
-| HubSpot | Optional deal sync stub (API key + portal ID). |
+Start by running `python3 scripts/setup-env.py`. It creates your settings file with a new encryption key, so AI keys are stored encrypted.
 
-Environment variables (all optional): `PORT` (4010), `HOST`, `RELOAD`, `DATABASE_PATH`, `MOCK_LLM=1`, `CORS_ORIGINS` (comma-separated extra origins); `VITE_PORT` (3010) and `VITE_BACKEND_PORT` (4010) for the frontend dev server and its `/api` proxy.
+Run only one copy of the app per database. The database is a single file, and two copies writing to it at once would damage it.
 
-### Live Google Docs export
+## Settings
 
-Out of the box the app runs in mock export mode and shows a banner — **NEEDS REAL GOOGLE CREDENTIALS TO TEST LIVE EXPORT** — with a link to Settings. To go live:
+Most settings live on the app's **Settings** page, so you don't need to edit files to get started. This includes the AI models, keys, the company prompt and tone of voice, branding, services and prices. Once saved, AI keys are never shown in full again, only their last four characters.
 
-**Google Cloud OAuth Setup**
+The settings file (`.env`) is for things the app needs before it starts, such as how people sign in and where the database lives. [`.env.example`](.env.example) lists them all, with notes.
 
-1. Create a Google Cloud project, enable **Docs API** and **Drive API**, create a **service account** and download its JSON key.
-2. Save it as `credentials.json` in the repo root (git-ignored; see [`credentials.json.placeholder`](credentials.json.placeholder)).
-3. `pip install google-api-python-client google-auth` (listed as an optional extra in [`backend/requirements.txt`](backend/requirements.txt)).
-4. In **Settings → Export**, turn off *Mock export* and point *Credentials path* at the file.
+### Connecting Google Docs
 
-If the credentials file is missing or the libraries aren't installed, live export fails loudly (HTTP 400/500) rather than silently falling back.
+Until you set this up, Google Docs export runs in practice mode and the app shows a banner saying so. To connect it:
 
-## Design system
+1. In Google Cloud, create a project, turn on the **Google Docs API** and **Google Drive API**, create a **service account** and download its key file.
+2. Save the key file as `credentials.json` in the project folder. Git ignores it, so it won't be committed. [`credentials.json.placeholder`](credentials.json.placeholder) shows its shape.
+3. Install Google's libraries: `pip install google-api-python-client google-auth`.
+4. In **Settings**, turn off the practice export mode and check the path to the key file.
 
-Colour is expressed only through semantic tokens — `canvas`, `surface`, `ink`, `accent`, `warning`, … — defined as RGB triplets on `:root` and `.dark` in [`frontend/src/index.css`](frontend/src/index.css) and mapped in [`frontend/tailwind.config.js`](frontend/tailwind.config.js). Components never use `dark:` colour variants or raw Tailwind palette colours; toggling the theme is a single class swap on `<html>`. A lint gate ([`scripts/lint-theme.sh`](scripts/lint-theme.sh)) and a unit test that computes WCAG contrast from the token values enforce this.
+If the key file or the libraries are missing, export stops with an error rather than quietly falling back to practice mode.
+
+## Accessibility
+
+The app aims to meet WCAG 2.2 at level AA:
+- It works with a keyboard alone, and focus is always visible.
+- Pages are marked up for screen readers, and messages are announced as they appear.
+- It respects a reduced-motion setting, and buttons are large enough to tap.
+
+An automated check of every page and dialog, in both light and dark themes, finds no problems. Colours come from a small set of named colours, and a test checks that every pairing has enough contrast. See [`docs/TESTING.md`](docs/TESTING.md#accessibility-audit).
 
 <p align="center">
-  <img src="docs/screenshots/kb-light.png" alt="Knowledge base, light theme" width="49%">
-  <img src="docs/screenshots/settings-dark.png" alt="Settings, dark theme" width="49%">
+  <img src="docs/screenshots/kb-light.png" alt="The knowledge base of past proposals, case studies and standard wording, in the light theme" width="49%">
+  <img src="docs/screenshots/settings-dark.png" alt="The settings page in the dark theme" width="49%">
 </p>
 
-Accessibility: skip link, landmark structure, focus-visible rings, focus-trapped dialogs with focus return, `aria-live` toasts, `aria-pressed` theme toggle, reduced-motion support, ≥24 px targets. The automated axe sweep over every route and modal in both themes reports **zero violations** — see [`docs/TESTING.md`](docs/TESTING.md#accessibility-audit).
-
-## Testing
+## Running the tests
 
 ```bash
-npm test                    # backend unit (108) + root integration/adversarial (210)
-npm run test:backend        # backend unit tests only
-npm run test:e2e            # root integration + adversarial suites only
-npm run test:tiers          # tiered E2E runner — features / boundaries / combinations / real-world (79)
-npm run lint:theme          # design-token lint gates
-npm run audit:a11y          # Playwright + axe over all routes × themes (needs servers running)
+npm test                # all backend and integration tests
+npm run test:backend    # backend tests only
+npm run test:e2e        # integration tests only
+npm run test:tiers      # end-to-end checks of whole features
+npm run lint:theme      # checks that only the app's named colours are used
+npm run audit:a11y      # accessibility check of every page (start the app first)
 ```
 
-## Roadmap
+GitHub runs the backend, integration and end-to-end tests on every change to `main` and every pull request.
 
-- Streaming draft generation with per-token progress.
-- Drag-and-drop section reordering (keyboard move buttons exist today).
-- Per-section model override and cost reporting.
-- Proper multi-user auth; the current app assumes a single trusted operator on a private network.
+## More detail
+
+- [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md): how the app is built
+- [`docs/TESTING.md`](docs/TESTING.md): how it's tested
+- [`docs/DEPLOYMENT.md`](docs/DEPLOYMENT.md): how to host it
+- [`ROADMAP.md`](ROADMAP.md): what's been done and what's next
 
 ## Licence
 
-[MIT](LICENSE). All client names, people, company numbers and addresses in the seed data are fictional.
+[MIT](LICENSE). Every client, person, company number and address in the sample data is made up.
