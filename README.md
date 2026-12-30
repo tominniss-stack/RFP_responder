@@ -97,7 +97,7 @@ The settings file (`.env`) is for things the app needs before it starts, such as
 
 ### Connecting Google Docs
 
-Until you set this up, Google Docs export runs in practice mode and the app shows a banner saying so. To connect it:
+Until you set this up, Google Docs export runs in practice mode, and the app shows a banner saying **NEEDS REAL GOOGLE CREDENTIALS TO TEST LIVE EXPORT**. To connect it:
 
 1. In Google Cloud, create a project, turn on the **Google Docs API** and **Google Drive API**, create a **service account** and download its key file.
 2. Save the key file as `credentials.json` in the project folder. Git ignores it, so it won't be committed. [`credentials.json.placeholder`](credentials.json.placeholder) shows its shape.

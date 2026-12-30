@@ -490,8 +490,9 @@ class TestManualWalkthroughAndAcceptanceCriteria(unittest.TestCase):
         self.assertIn("Configure in Settings", banner_jsx)
 
         readme_md = (PROJECT_ROOT / "README.md").read_text()
-        self.assertIn("Google Cloud OAuth Setup", readme_md)
-        self.assertIn("credentials.json", readme_md)
+        self.assertIn("### Connecting Google Docs", readme_md)
+        for step in ("Google Docs API", "Google Drive API", "service account", "credentials.json"):
+            self.assertIn(step, readme_md)
         self.assertIn("NEEDS REAL GOOGLE CREDENTIALS TO TEST LIVE EXPORT", readme_md)
         self.assertIn("./start.sh", readme_md)
 
